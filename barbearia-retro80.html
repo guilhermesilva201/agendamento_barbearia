@@ -1,0 +1,1820 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Barbearia Retrô 80 · Agenda & Atendimento</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Righteous&family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="modal-root"></div>
+
+<script>
+'use strict';
+/* =========================================================
+   BARBEARIA RETRÔ 80 — SPA estática (arquivo único)
+   Módulos: U · Icons · DB · Auth · Sched · Notify · UI
+            ClientViews · AdminViews · LoginView · Router
+   Persistência: localStorage (fallback em memória).
+   ATENÇÃO: aplicação de demonstração — senhas ficam em
+   texto plano no navegador; em produção use backend real.
+   ========================================================= */
+
+/* ======================= UTILS ======================= */
+const U = {
+  esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); },
+  uid(p){ return p + Math.random().toString(36).slice(2, 9); },
+  pad(n){ return String(n).padStart(2,'0'); },
+  money(v){ return Number(v).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}); },
+  toMin(hhmm){ const [h,m] = hhmm.split(':').map(Number); return h*60 + m; },
+  fromMin(t){ return U.pad(Math.floor(t/60)) + ':' + U.pad(t%60); },
+  today(){ return U.dateStr(new Date()); },
+  dateStr(d){ return d.getFullYear() + '-' + U.pad(d.getMonth()+1) + '-' + U.pad(d.getDate()); },
+  parseDate(s){ const [y,m,d] = s.split('-').map(Number); return new Date(y, m-1, d); },
+  addDays(s, n){ const d = U.parseDate(s); d.setDate(d.getDate()+n); return U.dateStr(d); },
+  wd(s){ return U.parseDate(s).getDay(); },
+  nowMin(){ const d = new Date(); return d.getHours()*60 + d.getMinutes(); },
+  nowTime(){ const d = new Date(); return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes()); },
+  fmtDate(s){ return U.parseDate(s).toLocaleDateString('pt-BR', {day:'2-digit', month:'short'}); },
+  fmtDateLong(s){ return U.parseDate(s).toLocaleDateString('pt-BR', {weekday:'long', day:'numeric', month:'long'}); },
+  relDay(s){
+    const t = U.today();
+    if (s === t) return 'Hoje';
+    if (s === U.addDays(t, 1)) return 'Amanhã';
+    if (s === U.addDays(t, -1)) return 'Ontem';
+    return null;
+  },
+  timeAgo(ts){
+    const dif = Math.floor((Date.now() - ts) / 60000);
+    if (dif < 1) return 'agora';
+    if (dif < 60) return `há ${dif} min`;
+    if (dif < 1440) return `há ${Math.floor(dif/60)}h`;
+    const dias = Math.floor(dif/1440);
+    if (dias === 1) return 'ontem';
+    if (dias < 7) return `há ${dias} dias`;
+    return new Date(ts).toLocaleDateString('pt-BR', {day:'2-digit', month:'short'});
+  },
+  initials(name){ return name.trim().split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase(); },
+  wdShort: ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'],
+  monthShort: ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'],
+};
+
+/* ======================= ÍCONES (SVG stroke) ======================= */
+const ICONS = {
+  scissors:'<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>',
+  users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-5.5 6.5-5.5s6.5 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8"/><path d="M17.4 14.7c2.4.7 4.1 2.4 4.1 5.3"/>',
+  sliders:'<path d="M4 6h9M19 6h1M4 12h3M11 12h9M4 18h13M21 18h-1"/><circle cx="15.5" cy="6" r="2"/><circle cx="8.5" cy="12" r="2"/><circle cx="18.5" cy="18" r="2"/>',
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  pencil:'<path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+  trash:'<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="m19 6-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  x:'<path d="M18 6 6 18M6 6l12 12"/>',
+  chevL:'<path d="m15 18-6-6 6-6"/>',
+  chevR:'<path d="m9 18 6-6-6-6"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  phone:'<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.13.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.45c.9.34 1.84.57 2.8.7A2 2 0 0 1 22 16.9z"/>',
+  mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 6L22 7"/>',
+  money:'<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
+  star:'<path d="m12 3 2.7 5.6 6.3.9-4.5 4.4 1 6.1-5.5-2.9-5.5 2.9 1-6.1L3 9.5l6.3-.9Z"/>',
+  menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+  home:'<path d="m3 11 9-8 9 8"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/>',
+  list:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2"/><path d="M9 10h6M9 14h6M9 18h4"/>',
+  alert:'<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
+  ban:'<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  refresh:'<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.8 1 6.4 2.6L21 8"/><path d="M21 3v5h-5"/>',
+  zap:'<path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/>',
+  sparkles:'<path d="m12 4 1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8Z"/>',
+  droplet:'<path d="M12 3s6 6.2 6 10a6 6 0 0 1-12 0c0-3.8 6-10 6-10z"/>',
+  lock:'<rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 10.5V16M12 7.5h.01"/>',
+  tag:'<path d="M12 2H4a2 2 0 0 0-2 2v8l9.3 9.3a2 2 0 0 0 2.8 0l7.2-7.2a2 2 0 0 0 0-2.8Z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+};
+const ic = (name, size=18, cls='') =>
+  `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.info}</svg>`;
+
+/* ======================= ESTADO GLOBAL ======================= */
+const App = {
+  wizard: null,          // estado do assistente de agendamento
+  apptsTab: 'up',        // aba "Meus cortes": up | past
+  agendaDate: null,      // data selecionada na agenda admin
+  agendaBarber: 'all',   // filtro de barbeiro na agenda
+  clientQuery: '',       // busca da tela de clientes
+};
+
+/* ======================= DB (localStorage) ======================= */
+const DB = {
+  KEY: 'retro80_db_v1',
+  data: null,
+  memOnly: false,
+  load(){
+    try {
+      const raw = localStorage.getItem(this.KEY);
+      if (raw) { this.data = JSON.parse(raw); }
+      else { this.data = seedData(); this.save(); }
+    } catch(e) { this.data = seedData(); this.memOnly = true; }
+  },
+  save(){ if (this.memOnly) return; try { localStorage.setItem(this.KEY, JSON.stringify(this.data)); } catch(e){} },
+  reset(){ this.data = seedData(); this.save(); },
+};
+
+/* --------- Dados de demonstração (datas relativas a hoje) --------- */
+function seedData(){
+  const T = U.today();
+  const d = (n) => U.addDays(T, n);
+  const ago = (min) => Date.now() - min*60000;
+  return {
+    settings: {
+      shopName: 'Barbearia Retrô 80',
+      openTime: '09:00', closeTime: '19:00',
+      slotInterval: 30, cancelDeadlineHours: 4,
+      closedDays: [0], // domingo
+    },
+    users: [
+      { id:'u_admin', role:'admin', name:'Carlos Mendes', email:'admin@retro80.com', phone:'(11) 99999-0000', pass:'admin123' },
+      { id:'u1', role:'client', name:'João Silva', email:'joao@email.com', phone:'(11) 98888-1111', pass:'cliente123', notes:'Prefere degradê baixo. Alérgico a pomada com álcool.' },
+      { id:'u2', role:'client', name:'Pedro Santos', email:'pedro@email.com', phone:'(11) 97777-2222', pass:'cliente123', notes:'' },
+      { id:'u3', role:'client', name:'Lucas Ferreira', email:'lucas@email.com', phone:'(11) 96666-3333', pass:'cliente123', notes:'Sempre pede máquina 2 nas laterais.' },
+    ],
+    barbers: [
+      { id:'b1', name:'Ricardo Navaja', specialty:'Degradê & navalhado', workDays:[1,2,3,4,5,6], start:'09:00', end:'18:00', active:true, color:'#C62828' },
+      { id:'b2', name:'Marquinhos Fade', specialty:'Fade & freestyle', workDays:[2,3,4,5,6], start:'10:00', end:'19:00', active:true, color:'#1B4F8A' },
+      { id:'b3', name:'Seu Zé Barba', specialty:'Barboterapia & barba', workDays:[1,2,3,4,5], start:'09:00', end:'17:00', active:true, color:'#E8A13C' },
+    ],
+    services: [
+      { id:'s1', name:'Corte Máquina', desc:'Corte na máquina com acabamento na tesoura e finalização.', price:35, duration:30, icon:'scissors', active:true },
+      { id:'s2', name:'Corte Tesoura', desc:'Corte clássico todo na tesoura, para quem gosta de precisão.', price:45, duration:45, icon:'scissors', active:true },
+      { id:'s3', name:'Degradê + Navalhado', desc:'Fade personalizado com risco e acabamento na navalha.', price:50, duration:45, icon:'zap', active:true },
+      { id:'s4', name:'Barba Terapia', desc:'Toalha quente, óleo essencial e modelagem completa da barba.', price:40, duration:30, icon:'droplet', active:true },
+      { id:'s5', name:'Combo Corte + Barba', desc:'O pacote completo da casa: corte escolhido + barba terapia.', price:75, duration:70, icon:'sparkles', active:true },
+      { id:'s6', name:'Pezinho / Acabamento', desc:'Acabamento rápido de contornos, nuca e costeletas.', price:20, duration:15, icon:'star', active:true },
+    ],
+    appointments: [
+      { id:'a1', clientId:'u1', barberId:'b1', serviceId:'s5', serviceName:'Combo Corte + Barba', price:75, duration:70, date:T, time:'15:00', status:'agendado', createdAt:ago(150) },
+      { id:'a2', clientId:'u2', barberId:'b1', serviceId:'s1', serviceName:'Corte Máquina', price:35, duration:30, date:T, time:'09:00', status:'concluido', createdAt:ago(1600) },
+      { id:'a3', clientId:'u3', barberId:'b1', serviceId:'s3', serviceName:'Degradê + Navalhado', price:50, duration:45, date:T, time:'11:00', status:'agendado', createdAt:ago(600) },
+      { id:'a4', clientId:'u1', barberId:'b2', serviceId:'s3', serviceName:'Degradê + Navalhado', price:50, duration:45, date:d(1), time:'10:00', status:'agendado', createdAt:ago(90) },
+      { id:'a5', clientId:'u2', barberId:'b3', serviceId:'s4', serviceName:'Barba Terapia', price:40, duration:30, date:d(2), time:'14:00', status:'agendado', createdAt:ago(70) },
+      { id:'a9', clientId:'u3', barberId:'b2', serviceId:'s1', serviceName:'Corte Máquina', price:35, duration:30, date:d(3), time:'09:30', status:'agendado', createdAt:ago(60) },
+      { id:'a11', clientId:'u2', barberId:'b2', serviceId:'s5', serviceName:'Combo Corte + Barba', price:75, duration:70, date:d(5), time:'15:00', status:'agendado', createdAt:ago(30) },
+      { id:'a6', clientId:'u1', barberId:'b3', serviceId:'s1', serviceName:'Corte Máquina', price:35, duration:30, date:d(-3), time:'10:30', status:'concluido', createdAt:ago(5000) },
+      { id:'a7', clientId:'u3', barberId:'b1', serviceId:'s2', serviceName:'Corte Tesoura', price:45, duration:45, date:d(-7), time:'16:00', status:'concluido', createdAt:ago(11000) },
+      { id:'a10', clientId:'u1', barberId:'b1', serviceId:'s2', serviceName:'Corte Tesoura', price:45, duration:45, date:d(-10), time:'11:00', status:'concluido', createdAt:ago(16000) },
+      { id:'a8', clientId:'u2', barberId:'b1', serviceId:'s6', serviceName:'Pezinho / Acabamento', price:20, duration:15, date:d(-1), time:'17:00', status:'cancelado', createdAt:ago(2000), cancelledBy:'client' },
+    ],
+    blocks: [
+      { id:'bl1', barberId:'b3', date:T, start:'12:00', minutes:60, reason:'Almoço' },
+    ],
+    notifications: [
+      { id:'n1', userId:'u1', title:'Bem-vindo à Retrô 80! 🎉', msg:'Sua conta foi criada. Agende seu primeiro corte sem fila de espera.', icon:'sparkles', ts:ago(20000), read:true },
+      { id:'n2', userId:'u1', title:'Lembrete de horário', msg:'Você tem Combo Corte + Barba amanhã às 10:00 com Marquinhos Fade.', icon:'clock', ts:ago(45), read:false },
+      { id:'n3', userId:'u1', title:'Agendamento confirmado', msg:'Combo Corte + Barba com Ricardo Navaja hoje às 15:00.', icon:'check', ts:ago(150), read:false },
+      { id:'n4', userId:'u2', title:'Agendamento confirmado', msg:'Barba Terapia com Seu Zé Barba. Chegue com 5 minutos de antecedência.', icon:'check', ts:ago(70), read:false },
+    ],
+    session: null,
+  };
+}
+
+/* ======================= AUTH ======================= */
+const Auth = {
+  user(){ const s = DB.data.session; return s ? DB.data.users.find(u => u.id === s.userId) || null : null; },
+  login(email, pass){
+    const u = DB.data.users.find(x => x.email.toLowerCase() === email.trim().toLowerCase() && x.pass === pass);
+    if (!u) return { ok:false, msg:'E-mail ou senha incorretos.' };
+    DB.data.session = { userId: u.id };
+    DB.save();
+    return { ok:true, user:u };
+  },
+  register({name, email, phone, pass}){
+    email = email.trim().toLowerCase();
+    if (!name.trim()) return { ok:false, msg:'Informe seu nome.' };
+    if (!/^\S+@\S+\.\S+$/.test(email)) return { ok:false, msg:'Informe um e-mail válido.' };
+    if (DB.data.users.some(u => u.email.toLowerCase() === email)) return { ok:false, msg:'Este e-mail já está cadastrado.' };
+    if (pass.length < 6) return { ok:false, msg:'A senha precisa ter no mínimo 6 caracteres.' };
+    const u = { id:U.uid('u'), role:'client', name:name.trim(), email, phone:phone.trim(), pass, notes:'' };
+    DB.data.users.push(u);
+    DB.data.session = { userId: u.id };
+    DB.save();
+    Notify.push(u.id, 'Bem-vindo à Retrô 80! 🎉', 'Sua conta foi criada. Agende seu primeiro corte sem fila de espera.', 'sparkles');
+    return { ok:true, user:u };
+  },
+  logout(){ DB.data.session = null; DB.save(); App.authTab = 'in'; location.hash = '#/login'; Router.render(); },
+  homeRoute(u){ return u.role === 'admin' ? '#/admin/dash' : '#/app/home'; },
+};
+
+/* ======================= MOTOR DE AGENDA ======================= */
+const Sched = {
+  interval(){ return DB.data.settings.slotInterval || 30; },
+  busy(barberId, dateStr, excludeId){
+    const out = [];
+    for (const a of DB.data.appointments)
+      if (a.barberId === barberId && a.date === dateStr && a.status !== 'cancelado' && a.id !== excludeId)
+        out.push({ s:U.toMin(a.time), e:U.toMin(a.time)+a.duration });
+    for (const b of DB.data.blocks)
+      if (b.barberId === barberId && b.date === dateStr)
+        out.push({ s:U.toMin(b.start), e:U.toMin(b.start)+b.minutes });
+    return out;
+  },
+  window(barber, dateStr){
+    const st = DB.data.settings, wd = U.wd(dateStr);
+    if (st.closedDays.includes(wd) || !barber.workDays.includes(wd)) return null;
+    const s = Math.max(U.toMin(barber.start), U.toMin(st.openTime));
+    const e = Math.min(U.toMin(barber.end), U.toMin(st.closeTime));
+    return e > s ? { s, e } : null;
+  },
+  isFree(barberId, dateStr, time, duration, excludeId){
+    const b = DB.data.barbers.find(x => x.id === barberId);
+    if (!b || !b.active) return false;
+    const w = this.window(b, dateStr);
+    if (!w) return false;
+    const t = U.toMin(time);
+    if (t < w.s || t + duration > w.e) return false;
+    if (dateStr === U.today() && t < U.nowMin()) return false;
+    return !this.busy(barberId, dateStr, excludeId).some(iv => t < iv.e && iv.s < t + duration);
+  },
+  slotsFor(barberId, dateStr, duration, excludeId){
+    const b = DB.data.barbers.find(x => x.id === barberId);
+    if (!b || !b.active) return [];
+    const w = this.window(b, dateStr);
+    if (!w) return [];
+    const busy = this.busy(barberId, dateStr, excludeId);
+    const step = this.interval();
+    const minStart = dateStr === U.today() ? U.nowMin() : -1;
+    const out = [];
+    for (let t = w.s; t + duration <= w.e; t += step)
+      if (t >= minStart && !busy.some(iv => t < iv.e && iv.s < t + duration)) out.push(U.fromMin(t));
+    return out;
+  },
+  slotsAnyBarber(dateStr, duration, excludeId){
+    const map = new Map();
+    for (const b of DB.data.barbers){
+      if (!b.active) continue;
+      for (const t of this.slotsFor(b.id, dateStr, duration, excludeId)){
+        if (!map.has(t)) map.set(t, []);
+        map.get(t).push(b.id);
+      }
+    }
+    return [...map.keys()].sort().map(t => ({ time:t, barbers:map.get(t) }));
+  },
+  freeBarbersAt(dateStr, time, duration, excludeId){
+    return DB.data.barbers.filter(b => b.active && this.isFree(b.id, dateStr, time, duration, excludeId));
+  },
+  dayHasWork(barberId, dateStr){
+    const b = DB.data.barbers.find(x => x.id === barberId);
+    return !!(b && b.active && this.window(b, dateStr));
+  },
+  shopOpenOn(dateStr){ return !DB.data.settings.closedDays.includes(U.wd(dateStr)); },
+};
+
+/* ======================= NOTIFICAÇÕES ======================= */
+const Notify = {
+  push(userId, title, msg, icon='bell'){
+    DB.data.notifications.unshift({ id:U.uid('n'), userId, title, msg, icon, ts:Date.now(), read:false });
+    DB.save();
+  },
+  unread(userId){ return DB.data.notifications.filter(n => n.userId === userId && !n.read).length; },
+  markAllRead(userId){
+    for (const n of DB.data.notifications) if (n.userId === userId) n.read = true;
+    DB.save();
+  },
+};
+
+/* ======================= UI (toast / modal) ======================= */
+const UI = {
+  toast(msg, type='ok'){
+    const wrap = document.getElementById('toasts');
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.innerHTML = `<span class="u-shrink-0 u-mt-1px">${ic(type==='err'?'alert':type==='ok'?'check':'info', 16)}</span><div>${msg}</div>`;
+    wrap.appendChild(el);
+    setTimeout(() => { el.classList.add('hide'); setTimeout(() => el.remove(), 300); }, 3400);
+  },
+  modal({ title, body, foot='', wide=false, after=null }){
+    const root = document.getElementById('modal-root');
+    root.innerHTML = `
+      <div class="modal-backdrop" data-close-backdrop="1">
+        <div class="modal ${wide?'modal-wide':''}" role="dialog" aria-modal="true" aria-label="${U.esc(title)}">
+          <div class="modal-head"><h3>${title}</h3><button class="btn-icon" data-action="modal-close" aria-label="Fechar">${ic('x',18)}</button></div>
+          <div class="modal-body">${body}</div>
+          ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
+        </div>
+      </div>`;
+    document.body.classList.add('modal-open');
+    if (after) after(root);
+  },
+  closeModal(){ document.getElementById('modal-root').innerHTML = ''; document.body.classList.remove('modal-open'); },
+  confirm({ title='Confirmar', msg, okLabel='Confirmar', okClass='btn-primary', onOk }){
+    window.__onConfirm = onOk;
+    this.modal({
+      title,
+      body: `<p class="muted u-fs-14px">${msg}</p>`,
+      foot: `<button class="btn btn-ghost" data-action="modal-close">Voltar</button>
+             <button class="btn ${okClass}" data-action="confirm-ok">${okLabel}</button>`,
+    });
+  },
+  pill(status){
+    const map = { agendado:['pill-blue','Agendado'], concluido:['pill-ok','Concluído'], cancelado:['pill-red','Cancelado'] };
+    const [cls, lbl] = map[status] || ['pill-gray', status];
+    return `<span class="pill ${cls}">${lbl}</span>`;
+  },
+  empty(iconName, title, sub){
+    return `<div class="empty"><div class="ic">${ic(iconName, 40)}</div><div class="t">${title}</div><div class="s">${sub}</div></div>`;
+  },
+};
+
+/* Helpers de consultas frequentes */
+const byId = (arr, id) => arr.find(x => x.id === id);
+const svcById = (id) => byId(DB.data.services, id);
+const barberById = (id) => byId(DB.data.barbers, id);
+const userById = (id) => byId(DB.data.users, id);
+const activeBarbers = () => DB.data.barbers.filter(b => b.active);
+const activeServices = () => DB.data.services.filter(s => s.active);
+const clientUsers = () => DB.data.users.filter(u => u.role === 'client');
+
+/* Regras de cancelamento (lado cliente) */
+function apptDeadlineOk(a){
+  const limit = DB.data.settings.cancelDeadlineHours || 0;
+  const dt = U.parseDate(a.date);
+  const [h, m] = a.time.split(':').map(Number);
+  dt.setHours(h, m, 0, 0);
+  return (dt.getTime() - Date.now()) >= limit * 3600 * 1000;
+}
+</script>
+<script>
+/* =========================================================
+   VIEWS — LADO DO CLIENTE
+   ========================================================= */
+const CLIENT_NAV = [
+  { r:'app/home',   i:'home',     l:'Início' },
+  { r:'app/book',   i:'calendar', l:'Agendar' },
+  { r:'app/appts',  i:'list',     l:'Meus cortes' },
+  { r:'app/profile',i:'user',     l:'Perfil' },
+];
+const AVATAR_COLORS = ['#C62828','#1B4F8A','#E8A13C','#2E7D32','#6A4C93'];
+const avatarColor = (seed) => AVATAR_COLORS[[...String(seed)].reduce((s,c)=>s+c.charCodeAt(0),0) % AVATAR_COLORS.length];
+
+function clientShell(active, inner){
+  const u = Auth.user();
+  const unread = Notify.unread(u.id);
+  const topLinks = CLIENT_NAV.map(n =>
+    `<a href="#/${n.r}" class="${active===n.r?'active':''}">${n.l}</a>`).join('');
+  const bottomLinks = CLIENT_NAV.map(n =>
+    `<a href="#/${n.r}" class="${active===n.r?'active':''}">${ic(n.i,20)}<span>${n.l}</span></a>`).join('');
+  return `
+  <header class="client-topbar">
+    <div class="stripe-thin"></div>
+    <div class="bar">
+      <a class="brand" href="#/app/home"><span class="brand-mark"></span><span class="brand-name">Retrô<em>’80</em></span></a>
+      <nav class="topnav">${topLinks}</nav>
+      <div class="topbar-right">
+        <a class="icon-btn u-pos-relative" href="#/app/notifs" aria-label="Notificações">
+          ${ic('bell',19)}${unread ? `<span class="badge">${unread}</span>` : ''}
+        </a>
+        <a href="#/app/profile" class="avatar" title="${U.esc(u.name)}" style="background:${avatarColor(u.name)}">${U.initials(u.name)}</a>
+      </div>
+    </div>
+  </header>
+  <main class="shell">${inner}</main>
+  <nav class="bottomnav">${bottomLinks}</nav>`;
+}
+
+/* ---------- helpers de agendamentos do cliente ---------- */
+function isFutureAppt(a){
+  return a.date > U.today() || (a.date === U.today() && a.time >= U.nowTime());
+}
+function clientAppts(uid){
+  const all = DB.data.appointments.filter(a => a.clientId === uid);
+  return {
+    upcoming: all.filter(a => a.status === 'agendado' && isFutureAppt(a))
+                 .sort((x,y) => (x.date+x.time).localeCompare(y.date+y.time)),
+    history:  all.filter(a => a.status !== 'agendado' || !isFutureAppt(a))
+                 .sort((x,y) => (y.date+y.time).localeCompare(x.date+x.time)),
+  };
+}
+function apptCard(a, opts={}){
+  const u = Auth.user();
+  const b = barberById(a.barberId);
+  const d = U.parseDate(a.date);
+  const rel = U.relDay(a.date);
+  const canCancel = a.status === 'agendado' && isFutureAppt(a) && apptDeadlineOk(a);
+  const lateCancel = a.status === 'agendado' && isFutureAppt(a) && !apptDeadlineOk(a);
+  const limit = DB.data.settings.cancelDeadlineHours;
+  return `
+  <div class="card appt-card">
+    <div class="appt-when">
+      <div class="t">${a.time}</div>
+      <div class="dt">${d.getDate()} ${U.monthShort[d.getMonth()]}${rel ? ` · ${rel}` : ''}</div>
+    </div>
+    <div class="appt-main">
+      <div class="row-between"><span class="svc">${U.esc(a.serviceName)}</span>${UI.pill(a.status)}</div>
+      <div class="muted u-fs-13_5px">com <span class="strong">${U.esc(b ? b.name : '—')}</span> · ${U.money(a.price)} · ${a.duration} min</div>
+      ${a.status === 'cancelado' ? `<div class="tiny">Cancelado ${a.cancelledBy === 'admin' ? 'pela barbearia' : 'pelo cliente'}</div>` : ''}
+      ${lateCancel && !opts.admin ? `<div class="tiny u-c-red">Prazo de cancelamento vencido (até ${limit}h antes) — ligue para a barbearia</div>` : ''}
+      ${a.status === 'agendado' && isFutureAppt(a) ? `
+      <div class="appt-actions">
+        <button class="btn btn-ghost btn-sm" data-action="appt-reschedule" data-id="${a.id}">${ic('refresh',14)} Remarcar</button>
+        ${canCancel ? `<button class="btn btn-danger btn-sm" data-action="appt-cancel" data-id="${a.id}">${ic('x',14)} Cancelar</button>` : ''}
+      </div>` : ''}
+      ${opts.admin ? `<div class="tiny u-mt-6px">Cliente: <span class="strong">${U.esc(userById(a.clientId)?.name || '—')}</span> · ${U.esc(userById(a.clientId)?.phone || '')}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+/* ======================= CLIENTE · HOME ======================= */
+const ClientViews = {};
+
+ClientViews.home = {
+  html(){
+    const u = Auth.user();
+    const next = clientAppts(u.id).upcoming[0];
+    const svcs = activeServices().slice(0, 6);
+    const b = next ? barberById(next.barberId) : null;
+    const nextHtml = next ? `
+      <div class="card card-pad u-mt-14px">
+        <div class="row-between u-mb-10px">
+          <span class="strong u-fs-14px u-c-ink-2">Seu próximo horário</span>
+          <span class="pill pill-blue">${ic('clock',12)} ${U.relDay(next.date) || U.fmtDateLong(next.date)}</span>
+        </div>
+        <div class="next-card">
+          <div class="datebox"><div class="d">${U.parseDate(next.date).getDate()}</div><div class="m">${U.monthShort[U.parseDate(next.date).getMonth()]}</div></div>
+          <div class="flex1">
+            <div class="strong u-fs-15_5px">${U.esc(next.serviceName)}</div>
+            <div class="muted u-fs-13_5px">${next.time} · com ${U.esc(b?.name||'—')} · ${U.money(next.price)}</div>
+            <div class="appt-actions">
+              <button class="btn btn-ghost btn-sm" data-action="appt-reschedule" data-id="${next.id}">${ic('refresh',14)} Remarcar</button>
+            </div>
+          </div>
+        </div>
+      </div>` : `
+      <div class="card card-pad u-mt-14px u-d-flex u-ai-center u-gap-12px">
+        ${ic('info',20)} <span class="muted u-fs-14px">Você não tem horário marcado. Reserve agora e evite a fila de espera.</span>
+      </div>`;
+    return clientShell('app/home', `
+      <section class="hero">
+        <h1>Olá, ${U.esc(u.name.split(' ')[0])}!</h1>
+        <p>Corte no horário certo, sem fila e sem espera. Escolha o serviço e garanta sua cadeira.</p>
+        <a class="btn btn-primary" href="#/app/book">${ic('calendar',17)} Agendar horário</a>
+        <div class="hero-note">${ic('clock',13)} Agenda atualizada em tempo real</div>
+      </section>
+      ${nextHtml}
+      <h2 class="section-title">Serviços da casa</h2>
+      <div class="srv-grid">
+        ${svcs.map(s => `
+          <div class="srv-card" data-action="start-booking" data-id="${s.id}" role="button" tabindex="0">
+            <div class="srv-ic">${ic(s.icon, 20)}</div>
+            <div class="strong">${U.esc(s.name)}</div>
+            <div class="tiny">${U.esc(s.desc)}</div>
+            <div class="row-between"><span class="srv-price">${U.money(s.price)}</span><span class="tiny">${s.duration} min</span></div>
+          </div>`).join('')}
+      </div>
+      <h2 class="section-title">Como funciona</h2>
+      <div class="how">
+        <div class="item"><div class="n">1</div><div class="tt">Escolha o serviço</div><div class="ss">Corte, barba ou combo</div></div>
+        <div class="item"><div class="n">2</div><div class="tt">Escolha o profissional</div><div class="ss">Ou deixe a gente indicar</div></div>
+        <div class="item"><div class="n">3</div><div class="tt">Confirme o horário</div><div class="ss">Você recebe a confirmação na hora</div></div>
+      </div>
+      <p class="foot-demo">Demonstração estática — os dados ficam salvos apenas neste navegador.</p>
+    `);
+  },
+};
+
+/* ======================= CLIENTE · AGENDAMENTO (wizard) ======================= */
+ClientViews.book = {
+  html(prevRoute){
+    const u = Auth.user();
+    if (!App.wizard || (App.wizard.mode !== 'reschedule' && prevRoute !== 'app/book' && !App.wizard.keepOnce)){
+      App.wizard = { mode:'new', step:1, serviceId:null, barberId:null, date:null, time:null };
+    }
+    if (App.wizard) App.wizard.keepOnce = false;
+    const w = App.wizard;
+    const svc = w.serviceId ? svcById(w.serviceId) : null;
+    const stepNames = ['Serviço','Profissional','Data & hora','Confirmar'];
+    const steps = stepNames.map((lbl, i) => {
+      const n = i+1;
+      const cls = n === w.step ? 'active' : n < w.step ? 'done' : '';
+      return `<div class="step ${cls}"><div class="dot">${n < w.step ? ic('check',13) : n}</div><div class="lbl">${lbl}</div></div>`;
+    }).join('');
+
+    /* --- passo 1: serviço --- */
+    let body = '';
+    if (w.step === 1){
+      body = `<div class="srv-grid">${activeServices().map(s => `
+        <div class="srv-card ${w.serviceId===s.id?'selected':''}" data-action="pick-service" data-id="${s.id}" role="button" tabindex="0">
+          <div class="srv-ic">${ic(s.icon,20)}</div>
+          <div class="strong">${U.esc(s.name)}</div>
+          <div class="tiny">${U.esc(s.desc)}</div>
+          <div class="row-between"><span class="srv-price">${U.money(s.price)}</span><span class="tiny">${s.duration} min</span></div>
+        </div>`).join('')}</div>`;
+    }
+    /* --- passo 2: profissional --- */
+    if (w.step === 2){
+      body = `<div class="barber-grid">
+        ${activeBarbers().map(b => `
+          <div class="barber-card ${w.barberId===b.id?'selected':''}" data-action="pick-barber" data-id="${b.id}" role="button" tabindex="0">
+            <div class="avatar avatar-lg" style="background:${b.color}">${U.initials(b.name)}</div>
+            <div class="flex1">
+              <div class="strong">${U.esc(b.name)}</div>
+              <div class="tiny">${U.esc(b.specialty)}</div>
+            </div>
+          </div>`).join('')}
+        <div class="barber-card ${w.barberId==='any'?'selected':''}" data-action="pick-barber" data-id="any" role="button" tabindex="0">
+          <div class="avatar avatar-lg u-bg-5E5245">${ic('users',22)}</div>
+          <div class="flex1">
+            <div class="strong">Sem preferência</div>
+            <div class="tiny">Indicamos quem estiver livre no horário</div>
+          </div>
+        </div>
+      </div>`;
+    }
+    /* --- passo 3: data & hora --- */
+    if (w.step === 3){
+      const days = Array.from({length:14}, (_,i) => U.addDays(U.today(), i));
+      const strip = days.map(dd => {
+        const wd = U.wd(dd);
+        let ok = Sched.shopOpenOn(dd);
+        if (ok && w.barberId !== 'any') ok = Sched.dayHasWork(w.barberId, dd);
+        if (ok && w.barberId === 'any') ok = activeBarbers().some(b => Sched.dayHasWork(b.id, dd));
+        const dnum = U.parseDate(dd).getDate();
+        return `<button class="day-chip ${w.date===dd?'selected':''}" data-action="pick-date" data-date="${dd}" ${ok?'':'disabled'}>
+          <div class="dc-wd">${U.wdShort[wd]}</div><div class="dc-num">${dnum}</div>
+        </button>`;
+      }).join('');
+      let slotsHtml = '';
+      if (w.date && svc){
+        const excl = w.mode === 'reschedule' ? w.apptId : undefined;
+        let slots;
+        if (w.barberId === 'any') slots = Sched.slotsAnyBarber(w.date, svc.duration);
+        else slots = Sched.slotsFor(w.barberId, w.date, svc.duration, excl).map(t => ({time:t}));
+        slotsHtml = slots.length ? `<div class="slots">${slots.map(s =>
+          `<button class="slot-chip ${w.time===s.time?'selected':''}" data-action="pick-slot" data-time="${s.time}">${s.time}</button>`).join('')}</div>`
+          : UI.empty('clock','Nenhum horário livre neste dia','Tente outra data ou outro profissional.');
+      } else {
+        slotsHtml = `<p class="muted u-fs-14px">Selecione um dia acima para ver os horários livres.</p>`;
+      }
+      body = `<div class="daystrip">${strip}</div>${slotsHtml}`;
+    }
+    /* --- passo 4: confirmação --- */
+    if (w.step === 4){
+      const b = w.barberId === 'any' ? null : barberById(w.barberId);
+      const rel = U.relDay(w.date);
+      body = `
+        <div class="card card-pad summary">
+          <div class="sum-row"><span class="k">Serviço</span><span class="v">${U.esc(svc.name)} · ${svc.duration} min</span></div>
+          <div class="sum-row"><span class="k">Profissional</span><span class="v">${b ? U.esc(b.name) : 'Definido na confirmação'}</span></div>
+          <div class="sum-row"><span class="k">Data</span><span class="v">${rel ? rel + ' · ' : ''}${U.fmtDateLong(w.date)}</span></div>
+          <div class="sum-row"><span class="k">Horário</span><span class="v">${w.time}</span></div>
+          <div class="sum-total"><span>Total</span><span class="u-c-red">${U.money(svc.price)}</span></div>
+        </div>
+        <div class="card card-pad u-mt-12px u-d-flex u-gap-10px u-ai-flex-start u-bg-blue-soft u-bdc-blue-soft">
+          ${ic('info',18)} <span class="muted u-fs-13px">Cancelamento gratuito até ${DB.data.settings.cancelDeadlineHours}h antes do horário. Você recebe confirmação agora e lembrete antes do atendimento.</span>
+        </div>`;
+    }
+    const title = w.mode === 'reschedule' ? 'Remarcar horário' : 'Agendar horário';
+    const backLbl = w.step === 1 ? 'Voltar ao início' : 'Anterior';
+    const nextOn = (w.step === 1 && w.serviceId) || (w.step === 2 && w.barberId) || (w.step === 3 && w.date && w.time) || w.step === 4;
+    return clientShell('app/book', `
+      <div class="page-head">
+        <h1 class="h-display">${title}</h1>
+        <p>${w.mode === 'reschedule' ? 'Escolha uma nova data e horário para o mesmo serviço.' : 'Quatro passos rápidos e sua cadeira está garantida.'}</p>
+      </div>
+      <div class="steps">${steps}</div>
+      ${body}
+      <div class="wizard-nav">
+        <button class="btn btn-ghost" data-action="wz-back">${ic('chevL',15)} ${backLbl}</button>
+        ${w.step === 4
+          ? `<button class="btn btn-primary" data-action="confirm-booking" ${nextOn?'':'disabled'}>${ic('check',16)} Confirmar agendamento</button>`
+          : `<button class="btn btn-blue" data-action="wz-next" ${nextOn?'':'disabled'}>Continuar ${ic('chevR',15)}</button>`}
+      </div>
+    `);
+  },
+};
+
+/* ======================= CLIENTE · MEUS CORTES ======================= */
+ClientViews.appts = {
+  html(){
+    const u = Auth.user();
+    const { upcoming, history } = clientAppts(u.id);
+    const tab = App.apptsTab;
+    const list = tab === 'up' ? upcoming : history;
+    return clientShell('app/appts', `
+      <div class="page-head"><h1 class="h-display">Meus cortes</h1><p>Acompanhe seus horários e histórico de visitas.</p></div>
+      <div class="tabs" role="tablist">
+        <button class="tab ${tab==='up'?'active':''}" data-action="appts-tab" data-tab="up">Próximos (${upcoming.length})</button>
+        <button class="tab ${tab==='past'?'active':''}" data-action="appts-tab" data-tab="past">Histórico (${history.length})</button>
+      </div>
+      <div class="grid u-mt-14px">
+        ${list.length ? list.map(a => apptCard(a)).join('')
+          : (tab === 'up'
+              ? UI.empty('calendar','Nenhum horário agendado','Toque em “Agendar” para reservar sua próxima cadeira.')
+              : UI.empty('list','Sem histórico ainda','Seus cortes concluídos aparecem aqui.'))}
+      </div>
+    `);
+  },
+};
+
+/* ======================= CLIENTE · PERFIL ======================= */
+ClientViews.profile = {
+  html(){
+    const u = Auth.user();
+    const appts = DB.data.appointments.filter(a => a.clientId === u.id);
+    const done = appts.filter(a => a.status === 'concluido').length;
+    const next = clientAppts(u.id).upcoming[0];
+    const unread = Notify.unread(u.id);
+    return clientShell('app/profile', `
+      <div class="page-head"><h1 class="h-display">Perfil</h1><p>Seus dados e preferências de conta.</p></div>
+      <div class="card card-pad">
+        <div class="row u-gap-14px">
+          <div class="avatar avatar-lg" style="background:${avatarColor(u.name)}">${U.initials(u.name)}</div>
+          <div class="flex1">
+            <div class="strong u-fs-16px">${U.esc(u.name)}</div>
+            <div class="muted u-fs-13_5px">${U.esc(u.email)}</div>
+            <div class="muted u-fs-13_5px">${U.esc(u.phone || '—')}</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" data-action="profile-edit">${ic('pencil',14)} Editar</button>
+        </div>
+      </div>
+      <div class="kpi-grid u-mt-14px">
+        <div class="kpi"><div class="ic-circle ic-ok">${ic('scissors',17)}</div><div class="val">${done}</div><div class="lbl">Cortes concluídos</div></div>
+        <div class="kpi"><div class="ic-circle ic-blue">${ic('clock',17)}</div><div class="val">${next ? U.relDay(next.date) || U.fmtDate(next.date) : '—'}</div><div class="lbl">Próximo horário ${next ? '· ' + next.time : ''}</div></div>
+      </div>
+      <div class="card card-pad u-mt-14px">
+        <a class="row-between u-cur-pointer" href="#/app/notifs">
+          <span class="row">${ic('bell',18)} <span class="strong">Notificações</span></span>
+          ${unread ? `<span class="pill pill-red">${unread} nova${unread>1?'s':''}</span>` : `<span class="tiny">nenhuma pendente</span>`}
+        </a>
+      </div>
+      <button class="btn btn-danger btn-block u-mt-18px" data-action="logout">${ic('logout',16)} Sair da conta</button>
+      <p class="foot-demo">Demonstração estática — em produção, conecte autenticação real e lembretes por WhatsApp/e-mail.</p>
+    `);
+  },
+};
+
+/* ======================= CLIENTE · NOTIFICAÇÕES ======================= */
+ClientViews.notifs = {
+  html(){
+    const u = Auth.user();
+    const items = DB.data.notifications.filter(n => n.userId === u.id);
+    const iconCls = { check:'ok', alert:'red', clock:'blue', refresh:'blue', sparkles:'blue', bell:'' };
+    return clientShell('app/notifs', `
+      <div class="page-head"><h1 class="h-display">Notificações</h1><p>Confirmações, lembretes e avisos da barbearia.</p></div>
+      <div class="card u-ov-hidden">
+        ${items.length ? items.map(n => `
+          <div class="notif-item ${n.read ? '' : 'unread'}">
+            <div class="notif-ic ${iconCls[n.icon] || ''}">${ic(n.icon, 16)}</div>
+            <div class="flex1">
+              <div class="row-between"><span class="strong u-fs-14px">${U.esc(n.title)}</span><span class="tiny">${U.timeAgo(n.ts)}</span></div>
+              <div class="muted u-fs-13_5px">${U.esc(n.msg)}</div>
+            </div>
+          </div>`).join('')
+          : UI.empty('bell','Nada por aqui ainda','Você será avisado sobre confirmações e lembretes.')}
+      </div>
+    `);
+  },
+  after(){
+    const u = Auth.user();
+    if (Notify.unread(u.id) > 0){ Notify.markAllRead(u.id); Router.render(); }
+  },
+};
+</script>
+<script>
+/* =========================================================
+   VIEWS — LADO DO ADMINISTRADOR (parte A: shell, dashboard, agenda)
+   ========================================================= */
+const ADMIN_NAV = [
+  { r:'admin/dash',     i:'grid',     l:'Dashboard' },
+  { r:'admin/agenda',   i:'calendar', l:'Agenda' },
+  { r:'admin/barbers',  i:'scissors', l:'Barbeiros' },
+  { r:'admin/services', i:'tag',      l:'Serviços' },
+  { r:'admin/clients',  i:'users',    l:'Clientes' },
+  { r:'admin/settings', i:'sliders',  l:'Configurações' },
+];
+
+function adminShell(active, title, inner){
+  const u = Auth.user();
+  const nav = ADMIN_NAV.map(n =>
+    `<a class="side-link ${active===n.r?'active':''}" href="#/${n.r}">${ic(n.i,19)} ${n.l}</a>`).join('');
+  const pageTitle = ADMIN_NAV.find(n => n.r === active)?.l || title || '';
+  return `
+  <div class="admin">
+    <div class="side-backdrop" data-action="sidebar-close"></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="stripe"></div>
+      <div class="side-brand">
+        <span class="brand-mark"></span>
+        <span class="brand-name">Retrô<em class="u-c-FF7B7B">’80</em> <span class="u-fs-10px u-ls-2px u-op-_7 u-d-block">PAINEL ADMIN</span></span>
+      </div>
+      <nav class="side-nav">${nav}</nav>
+      <div class="side-foot">
+        <div class="side-user">
+          <div class="avatar" style="background:${avatarColor(u.name)}">${U.initials(u.name)}</div>
+          <div class="flex1"><div class="name">${U.esc(u.name)}</div><div class="role">Administrador</div></div>
+        </div>
+        <button class="btn btn-light-ghost btn-sm btn-block" data-action="logout">${ic('logout',15)} Sair</button>
+      </div>
+    </aside>
+    <main class="admin-main">
+      <div class="admin-top">
+        <button class="icon-btn hamburger" data-action="sidebar-toggle" aria-label="Abrir menu">${ic('menu',20)}</button>
+        <h1 class="h-display">${pageTitle}</h1>
+        <span class="today-lbl">${ic('calendar',14)} ${U.fmtDateLong(U.today())}</span>
+      </div>
+      ${inner}
+    </main>
+  </div>`;
+}
+
+/* ---------- agregações para o dashboard ---------- */
+function dayStats(dateStr){
+  const st = DB.data.settings;
+  const day = DB.data.appointments.filter(a => a.date === dateStr);
+  const active = day.filter(a => a.status !== 'cancelado');
+  let availMin = 0;
+  for (const b of activeBarbers()){
+    const w = Sched.window(b, dateStr);
+    if (w) availMin += w.e - w.s;
+  }
+  for (const bl of DB.data.blocks) if (bl.date === dateStr) availMin -= bl.minutes;
+  const bookedMin = active.reduce((s,a) => s + a.duration, 0);
+  return {
+    count: active.length,
+    cancelled: day.filter(a => a.status === 'cancelado').length,
+    completed: day.filter(a => a.status === 'concluido').length,
+    revenue: active.reduce((s,a) => s + a.price, 0),
+    occupancy: availMin > 0 ? Math.min(100, Math.round(bookedMin / availMin * 100)) : 0,
+  };
+}
+
+/* ======================= ADMIN · DASHBOARD ======================= */
+const AdminViews = {};
+AdminViews.dash = {
+  html(){
+    const T = U.today();
+    const s = dayStats(T);
+    const barbers = activeBarbers();
+    const upcoming = DB.data.appointments
+      .filter(a => a.status === 'agendado' && isFutureAppt(a))
+      .sort((x,y) => (x.date+x.time).localeCompare(y.date+y.time)).slice(0, 6);
+    const cols = barbers.map(b => {
+      const items = DB.data.appointments.filter(a => a.barberId === b.id && a.date === T && a.status !== 'cancelado')
+        .sort((x,y) => x.time.localeCompare(y.time));
+      const blocks = DB.data.blocks.filter(bl => bl.barberId === b.id && bl.date === T);
+      const works = Sched.dayHasWork(b.id, T);
+      return `
+      <div class="card card-pad">
+        <div class="row u-gap-10px u-mb-4px">
+          <div class="avatar" style="background:${b.color}">${U.initials(b.name)}</div>
+          <div class="flex1"><div class="strong">${U.esc(b.name)}</div>
+          <div class="tiny">${works ? `${items.length} atendimento${items.length===1?'':'s'} hoje` : 'Não trabalha hoje'}</div></div>
+        </div>
+        ${items.map(a => `
+          <div class="mini-appt" data-action="appt-detail" data-id="${a.id}">
+            <span class="t">${a.time}</span>
+            <div class="flex1 u-minw-0">
+              <div class="strong u-fs-13_5px u-ws-nowrap u-ov-hidden u-to-ellipsis">${U.esc(userById(a.clientId)?.name || '—')}</div>
+              <div class="tiny u-ws-nowrap u-ov-hidden u-to-ellipsis">${U.esc(a.serviceName)}</div>
+            </div>
+            ${a.status === 'concluido' ? '<span class="pill pill-ok">' + ic('check',11) + '</span>' : `<span class="pill pill-blue">agendado</span>`}
+          </div>`).join('')}
+        ${blocks.map(bl => `
+          <div class="mini-appt u-bg-cream" data-action="unblock" data-id="${bl.id}">
+            <span class="t u-c-ink-3">${bl.start}</span>
+            <div class="flex1"><div class="strong u-fs-13_5px">${U.esc(bl.reason || 'Bloqueio')}</div>
+            <div class="tiny">${bl.minutes} min · toque para liberar</div></div>
+            ${ic('ban',16)}
+          </div>`).join('')}
+        ${(!items.length && !blocks.length && works) ? `<div class="tiny u-mt-10px">Agenda livre — os horários estão disponíveis para os clientes.</div>` : ''}
+        ${!works ? `<div class="tiny u-mt-10px">Folga ou dia de descanso.</div>` : ''}
+      </div>`;
+    }).join('');
+    return adminShell('admin/dash', '', `
+      <div class="kpi-grid">
+        <div class="kpi"><div class="ic-circle ic-red">${ic('calendar',17)}</div><div class="val">${s.count}</div><div class="lbl">Agendamentos hoje</div></div>
+        <div class="kpi"><div class="ic-circle ic-blue">${ic('clock',17)}</div><div class="val">${s.occupancy}%</div><div class="lbl">Taxa de ocupação</div></div>
+        <div class="kpi"><div class="ic-circle ic-gold">${ic('money',17)}</div><div class="val">${U.money(s.revenue)}</div><div class="lbl">Faturamento previsto (dia)</div></div>
+        <div class="kpi"><div class="ic-circle ic-ok">${ic('users',17)}</div><div class="val">${clientUsers().length}</div><div class="lbl">Clientes cadastrados</div></div>
+      </div>
+      ${s.cancelled ? `<div class="card card-pad u-mt-14px u-d-flex u-gap-10px u-ai-center u-bg-red-soft u-bdc-red-soft">
+        ${ic('alert',18)} <span class="u-fs-13_5px"><span class="strong">${s.cancelled}</span> cancelamento(s) hoje.</span></div>` : ''}
+      <h2 class="section-title">Agenda de hoje por barbeiro</h2>
+      <div class="barber-col-cards">${cols}</div>
+      <h2 class="section-title">Próximos horários</h2>
+      <div class="grid">
+        ${upcoming.length ? upcoming.map(a => apptCard(a, { admin:true })).join('')
+          : UI.empty('calendar','Nada agendado à frente','Os novos agendamentos dos clientes aparecem aqui.')}
+      </div>
+    `);
+  },
+};
+
+/* ======================= ADMIN · AGENDA (grade do dia) ======================= */
+AdminViews.agenda = {
+  html(prevRoute){
+    if (!App.agendaDate) App.agendaDate = U.today();
+    const date = App.agendaDate;
+    const st = DB.data.settings;
+    const allB = activeBarbers();
+    const barbers = App.agendaBarber === 'all' ? allB : allB.filter(b => b.id === App.agendaBarber);
+
+    /* faixa da semana */
+    const weekStart = U.addDays(date, -U.wd(date));
+    const weekDays = Array.from({length:7}, (_,i) => U.addDays(weekStart, i));
+    const strip = weekDays.map(dd => {
+      const cnt = DB.data.appointments.filter(a => a.date === dd && a.status === 'agendado').length;
+      const closed = !Sched.shopOpenOn(dd);
+      return `<button class="week-chip ${dd===date?'selected':''} ${dd===U.today()?'today-chip':''} ${closed?'is-closed':''}" data-action="agenda-date" data-date="${dd}" >
+        <div class="dc-wd">${U.wdShort[U.wd(dd)]}${dd===U.today()?' ·':''}</div><div class="dc-num">${U.parseDate(dd).getDate()}</div>
+        ${cnt ? `<span class="wc-count">${cnt}</span>` : ''}
+      </button>`;
+    }).join('');
+
+    /* grade */
+    const step = Sched.interval();
+    const gStart = U.toMin(st.openTime), gEnd = U.toMin(st.closeTime);
+    const rows = Math.max(1, Math.ceil((gEnd - gStart) / step));
+    const gridStyle = `grid-template-columns:56px repeat(${barbers.length}, minmax(150px,1fr));grid-auto-rows:auto;--rowH:42px`;
+
+    const headCells = [`<div class="ag-head u-grid-column-1 u-grid-row-1"></div>`]
+      .concat(barbers.map((b,i) => `
+        <div class="ag-head" style="grid-column:${i+2};grid-row:1">
+          <span class="avatar" style="background:${b.color};width:28px;height:28px;font-size:11px">${U.initials(b.name)}</span>
+          <span class="u-minw-0 u-ov-hidden u-to-ellipsis u-ws-nowrap">${U.esc(b.name)}</span>
+        </div>`)).join('');
+
+    let body = '';
+    for (let r = 0; r < rows; r++){
+      const t = gStart + r*step;
+      const tStr = U.fromMin(t);
+      body += `<div class="ag-time" style="grid-column:1;grid-row:${r+2}">${tStr}</div>`;
+      barbers.forEach((b, bi) => {
+        const col = bi + 2;
+        const appt = DB.data.appointments.find(a => a.barberId === b.id && a.date === date
+          && a.status !== 'cancelado' && U.toMin(a.time) >= t && U.toMin(a.time) < t + step);
+        const block = DB.data.blocks.find(bl => bl.barberId === b.id && bl.date === date
+          && U.toMin(bl.start) >= t && U.toMin(bl.start) < t + step);
+        if (appt){
+          const span = Math.max(1, Math.ceil(appt.duration / step));
+          const done = appt.status === 'concluido';
+          body += `<div class="ag-chip ${done?'done':''}" style="grid-column:${col};grid-row:${r+2}/span ${span}"
+            data-action="appt-detail" data-id="${appt.id}" role="button" tabindex="0">
+            <div class="t">${appt.time} · ${appt.duration}min</div>
+            <div class="n">${U.esc(userById(appt.clientId)?.name || '—')}</div>
+            <div class="s">${U.esc(appt.serviceName)}</div>
+          </div>`;
+        } else if (block){
+          const span = Math.max(1, Math.ceil(block.minutes / step));
+          body += `<div class="ag-chip blocked" style="grid-column:${col};grid-row:${r+2}/span ${span}"
+            data-action="unblock" data-id="${block.id}" role="button" tabindex="0">
+            <div class="t">${block.start} · ${block.minutes}min</div>
+            <div class="n">${U.esc(block.reason || 'Bloqueado')}</div>
+          </div>`;
+        } else {
+          const isPast = date === U.today() && (t + step) < U.nowMin();
+          body += `<div class="ag-cell ${isPast?'is-past':''}" style="grid-column:${col};grid-row:${r+2}"
+            ${isPast ? '' : `data-action="agenda-cell" data-barber="${b.id}" data-time="${tStr}"`}></div>`;
+        }
+      });
+    }
+
+    const barberChips = [`<button class="day-chip ${App.agendaBarber==='all'?'selected':''} u-minw-auto u-p-8px-14px" data-action="agenda-barber" data-id="all">Todos</button>`]
+      .concat(allB.map(b => `<button class="day-chip ${App.agendaBarber===b.id?'selected':''} u-minw-auto u-p-8px-14px" data-action="agenda-barber" data-id="${b.id}">${U.esc(b.name.split(' ')[0])}</button>`)).join('');
+
+    return adminShell('admin/agenda', '', `
+      <div class="agenda-toolbar">
+        <button class="icon-btn" data-action="agenda-shift" data-n="-1" aria-label="Dia anterior">${ic('chevL',18)}</button>
+        <button class="icon-btn" data-action="agenda-shift" data-n="1" aria-label="Próximo dia">${ic('chevR',18)}</button>
+        <button class="btn btn-ghost btn-sm" data-action="agenda-date" data-date="${U.today()}">Hoje</button>
+        <input type="date" class="input u-w-auto" id="agenda-date-input" value="${date}">
+        <div class="wrap u-ml-auto">
+          <button class="btn btn-ghost btn-sm" data-action="block-modal">${ic('ban',15)} Bloquear</button>
+          <button class="btn btn-primary btn-sm" data-action="new-appt">${ic('plus',15)} Agendamento</button>
+        </div>
+      </div>
+      <div class="agenda-toolbar">${barberChips}</div>
+      <div class="weekstrip">${strip}</div>
+      ${barbers.length ? `
+        <div class="agenda-scroll"><div class="agenda-grid" style="${gridStyle}">${headCells}${body}</div></div>
+        <div class="legend">
+          <span><span class="dot u-bg-red-soft u-bdl-3px-solid-red"></span>Agendamento</span>
+          <span><span class="dot u-bg-ok-soft u-bdl-3px-solid-ok"></span>Concluído</span>
+          <span><span class="dot u-bg-repeating-linear-gradient-45deg-cream-2-0-4px-E4DCCB-4px-8px"></span>Bloqueio</span>
+          <span><span class="dot u-bg-paper u-bd-1px-dashed-line"></span>Livre (clique para agendar)</span>
+        </div>`
+        : UI.empty('scissors','Nenhum barbeiro ativo','Ative um barbeiro na aba Barbeiros para gerenciar a agenda.')}
+    `);
+  },
+  after(){
+    const inp = document.getElementById('agenda-date-input');
+    if (inp) inp.addEventListener('change', () => { App.agendaDate = inp.value || U.today(); Router.render(); });
+  },
+};
+</script>
+<script>
+/* =========================================================
+   VIEWS — LADO DO ADMINISTRADOR (parte B: gestão e modais)
+   ========================================================= */
+
+/* ======================= ADMIN · BARBEIROS ======================= */
+AdminViews.barbers = {
+  html(){
+    const cards = DB.data.barbers.map(b => {
+      const future = DB.data.appointments.filter(a => a.barberId === b.id && a.status === 'agendado' && isFutureAppt(a)).length;
+      const days = [0,1,2,3,4,5,6].filter(d => b.workDays.includes(d)).map(d => U.wdShort[d]).join(' ');
+      return `
+      <div class="card card-pad">
+        <div class="row u-gap-12px">
+          <div class="avatar avatar-lg" style="background:${b.color}">${U.initials(b.name)}</div>
+          <div class="flex1">
+            <div class="row-between"><span class="strong u-fs-15_5px">${U.esc(b.name)}</span>
+              <span class="pill ${b.active ? 'pill-ok' : 'pill-gray'}">${b.active ? 'Ativo' : 'Inativo'}</span></div>
+            <div class="muted u-fs-13px">${U.esc(b.specialty)}</div>
+            <div class="tiny u-mt-3px">${ic('clock',11)} ${b.start}–${b.end} · ${days}</div>
+          </div>
+        </div>
+        <div class="appt-actions">
+          <button class="btn btn-ghost btn-sm" data-action="barber-edit" data-id="${b.id}">${ic('pencil',14)} Editar</button>
+          <button class="btn btn-ghost btn-sm" data-action="barber-toggle" data-id="${b.id}">${b.active ? 'Desativar' : 'Ativar'}</button>
+          <button class="btn btn-danger btn-sm u-bd-none" data-action="barber-delete" data-id="${b.id}">${ic('trash',14)}</button>
+        </div>
+        ${future ? `<div class="tiny u-mt-8px">${ic('info',12)} ${future} agendamento(s) futuro(s) neste barbeiro.</div>` : ''}
+      </div>`;
+    }).join('');
+    return adminShell('admin/barbers', '', `
+      <div class="row-between u-mb-14px">
+        <p class="muted u-fs-14px u-m-0">Escala, especialidade e disponibilidade de cada profissional.</p>
+        <button class="btn btn-primary btn-sm" data-action="barber-new">${ic('plus',15)} Novo barbeiro</button>
+      </div>
+      <div class="barber-col-cards">${cards}</div>
+    `);
+  },
+};
+
+/* ======================= ADMIN · SERVIÇOS ======================= */
+AdminViews.services = {
+  html(){
+    const cards = DB.data.services.map(s => `
+      <div class="card card-pad ${s.active ? '' : 'is-inactive'}">
+        <div class="row u-gap-11px">
+          <div class="srv-ic">${ic(s.icon,19)}</div>
+          <div class="flex1">
+            <div class="row-between"><span class="strong">${U.esc(s.name)}</span>
+              <span class="pill ${s.active ? 'pill-ok' : 'pill-gray'}">${s.active ? 'Ativo' : 'Inativo'}</span></div>
+            <div class="tiny">${s.duration} min · <span class="srv-price u-fs-14px">${U.money(s.price)}</span></div>
+          </div>
+        </div>
+        <div class="muted u-fs-13px u-mt-8px">${U.esc(s.desc)}</div>
+        <div class="appt-actions">
+          <button class="btn btn-ghost btn-sm" data-action="service-edit" data-id="${s.id}">${ic('pencil',14)} Editar</button>
+          <button class="btn btn-ghost btn-sm" data-action="service-toggle" data-id="${s.id}">${s.active ? 'Inativar' : 'Ativar'}</button>
+        </div>
+      </div>`).join('');
+    return adminShell('admin/services', '', `
+      <div class="row-between u-mb-14px">
+        <p class="muted u-fs-14px u-m-0">Catálogo exibido aos clientes, com preço e duração usados na agenda.</p>
+        <button class="btn btn-primary btn-sm" data-action="service-new">${ic('plus',15)} Novo serviço</button>
+      </div>
+      <div class="srv-grid">${cards}</div>
+    `);
+  },
+};
+
+/* ======================= ADMIN · CLIENTES ======================= */
+function clientRowData(u){
+  const appts = DB.data.appointments.filter(a => a.clientId === u.id);
+  const done = appts.filter(a => a.status === 'concluido').sort((x,y) => (y.date+y.time).localeCompare(x.date+x.time));
+  const next = appts.filter(a => a.status === 'agendado' && isFutureAppt(a))
+                    .sort((x,y) => (x.date+x.time).localeCompare(y.date+y.time))[0];
+  return { u, total: done.length, last: done[0], next };
+}
+function renderClientRows(){
+  const tb = document.getElementById('clients-tbody');
+  if (!tb) return;
+  const q = App.clientQuery.trim().toLowerCase();
+  const rows = clientUsers().map(clientRowData)
+    .filter(r => !q || `${r.u.name} ${r.u.email} ${r.u.phone}`.toLowerCase().includes(q))
+    .sort((a,b) => a.u.name.localeCompare(b.u.name, 'pt-BR'));
+  tb.innerHTML = rows.length ? rows.map(({u, total, last, next}) => `
+    <tr>
+      <td><div class="row u-gap-10px">
+        <div class="avatar" style="background:${avatarColor(u.name)};width:32px;height:32px;font-size:12px">${U.initials(u.name)}</div>
+        <div><div class="strong">${U.esc(u.name)}</div>${u.notes ? `<div class="tiny">${U.esc(u.notes.slice(0,42))}${u.notes.length>42?'…':''}</div>` : ''}</div>
+      </div></td>
+      <td><div class="u-fs-13_5px">${U.esc(u.phone || '—')}</div><div class="tiny">${U.esc(u.email)}</div></td>
+      <td class="strong">${total}</td>
+      <td>${last ? U.fmtDate(last.date) : '<span class="tiny">nunca</span>'}</td>
+      <td>${next ? `<span class="pill pill-blue">${U.relDay(next.date) || U.fmtDate(next.date)} · ${next.time}</span>` : '<span class="tiny">—</span>'}</td>
+      <td><button class="btn btn-ghost btn-sm" data-action="client-detail" data-id="${u.id}">Detalhes</button></td>
+    </tr>`).join('')
+    : `<tr><td colspan="6">${UI.empty('search','Nenhum cliente encontrado','Ajuste a busca ou cadastre um novo cliente.')}</td></tr>`;
+}
+AdminViews.clients = {
+  html(){
+    return adminShell('admin/clients', '', `
+      <div class="row-between u-mb-14px">
+        <div class="row u-flex-1 u-maxw-380px">
+          <div class="row u-flex-1 u-bd-1_5px-solid-line u-bg-paper u-br-12px u-p-0-12px">
+            ${ic('search',16)}<input id="client-search" class="input u-bd-none u-shadow-none u-bg-transparent u-p-9px-6px" placeholder="Buscar por nome, telefone ou e-mail…" value="${U.esc(App.clientQuery)}">
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" data-action="client-new">${ic('plus',15)} Novo cliente</button>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Cliente</th><th>Contato</th><th>Cortes</th><th>Última visita</th><th>Próximo</th><th></th></tr></thead>
+          <tbody id="clients-tbody"></tbody>
+        </table>
+      </div>
+    `);
+  },
+  after(){
+    renderClientRows();
+    const inp = document.getElementById('client-search');
+    if (inp) inp.addEventListener('input', () => { App.clientQuery = inp.value; renderClientRows(); });
+  },
+};
+
+/* ======================= ADMIN · CONFIGURAÇÕES ======================= */
+AdminViews.settings = {
+  html(){
+    const st = DB.data.settings;
+    const closedPills = [0,1,2,3,4,5,6].map(d => `
+      <label class="check-pill ${st.closedDays.includes(d) ? 'checked' : ''}">
+        <input type="checkbox" name="closed" value="${d}" ${st.closedDays.includes(d) ? 'checked' : ''}> ${U.wdShort[d]}
+      </label>`).join('');
+    return adminShell('admin/settings', '', `
+      <div class="card card-pad u-maxw-640px">
+        <form data-form="save-settings">
+          <div class="field"><label class="label">Nome da barbearia</label><input class="input" name="shopName" value="${U.esc(st.shopName)}"></div>
+          <div class="grid u-cols-1fr-1fr u-gap-12px">
+            <div class="field"><label class="label">Abertura</label><input type="time" class="input" name="openTime" value="${st.openTime}"></div>
+            <div class="field"><label class="label">Fechamento</label><input type="time" class="input" name="closeTime" value="${st.closeTime}"></div>
+          </div>
+          <div class="grid u-cols-1fr-1fr u-gap-12px">
+            <div class="field"><label class="label">Intervalo entre horários</label>
+              <select class="select" name="slotInterval">
+                ${[15,20,30,45,60].map(v => `<option value="${v}" ${st.slotInterval===v?'selected':''}>${v} minutos</option>`).join('')}
+              </select></div>
+            <div class="field"><label class="label">Prazo de cancelamento do cliente</label>
+              <select class="select" name="cancelDeadlineHours">
+                ${[1,2,4,6,12,24].map(v => `<option value="${v}" ${st.cancelDeadlineHours===v?'selected':''}>até ${v}h antes</option>`).join('')}
+              </select></div>
+          </div>
+          <div class="field"><label class="label">Dias fechados</label><div class="check-row">${closedPills}</div></div>
+          <button class="btn btn-primary btn-block u-mt-6px">${ic('check',16)} Salvar configurações</button>
+        </form>
+      </div>
+      <div class="card danger-zone u-maxw-640px u-mt-16px">
+        <div class="card-pad">
+          <div class="strong u-d-flex u-gap-8px u-ai-center u-c-red">${ic('alert',17)} Dados de demonstração</div>
+          <p class="muted u-fs-13_5px u-m-8px-0-12px">Restaura clientes, barbeiros, serviços e agendamentos de exemplo. Útil para reapresentar o produto do zero.</p>
+          <button class="btn btn-danger-solid btn-sm" data-action="reset-demo">${ic('refresh',15)} Restaurar dados de demonstração</button>
+        </div>
+      </div>
+      <div class="card card-pad u-maxw-640px u-mt-16px u-d-flex u-gap-10px">
+        ${ic('info',18)} <span class="muted u-fs-13px">Esta versão é uma demonstração estática: os dados ficam no <b>localStorage</b> deste navegador${DB.memOnly ? ' (modo memória — armazenamento indisponível)' : ''}. Em produção, substitua por API + banco de dados.</span>
+      </div>
+    `);
+  },
+  after(){ bindCheckPills(document); },
+};
+
+/* ======================= HELPERS DE MODAL ======================= */
+function bindCheckPills(root){
+  root.querySelectorAll('.check-pill input[type="checkbox"]').forEach(inp => {
+    inp.addEventListener('change', () => inp.closest('.check-pill').classList.toggle('checked', inp.checked));
+  });
+}
+function formValues(form){
+  const out = {};
+  new FormData(form).forEach((v, k) => { out[k] = v; });
+  return out;
+}
+const checkVals = (form, name) => [...form.querySelectorAll(`input[name="${name}"]:checked`)].map(i => Number(i.value));
+
+/* ---------- modal: novo agendamento (admin) ---------- */
+function openApptModal(pref = {}){
+  const clients = clientUsers().slice().sort((a,b) => a.name.localeCompare(b.name, 'pt-BR'));
+  UI.modal({
+    title:'Novo agendamento', wide:true,
+    body:`<form data-form="create-appt" id="appt-form">
+      <div class="field"><label class="label">Cliente</label>
+        <select class="select" name="clientId" id="am-client">
+          <option value="">Selecione um cliente…</option>
+          ${clients.map(c => `<option value="${c.id}">${U.esc(c.name)} · ${U.esc(c.phone || c.email || '')}</option>`).join('')}
+          <option value="__new">＋ Cadastrar novo cliente</option>
+        </select>
+      </div>
+      <div id="am-new">
+        <div class="grid u-cols-1fr-1fr u-gap-12px">
+          <div class="field"><label class="label">Nome *</label><input class="input" name="newName" placeholder="Nome do cliente"></div>
+          <div class="field"><label class="label">Telefone</label><input class="input" name="newPhone" placeholder="(11) 9…"></div>
+        </div>
+        <div class="hint u-m-6px-0-14px">O cliente será criado com senha inicial <b>cliente123</b>.</div>
+      </div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Serviço</label>
+          <select class="select" name="serviceId" id="am-svc">${activeServices().map(s => `<option value="${s.id}">${U.esc(s.name)} · ${s.duration} min</option>`).join('')}</select></div>
+        <div class="field"><label class="label">Profissional</label>
+          <select class="select" name="barberId" id="am-barber">${activeBarbers().map(b => `<option value="${b.id}">${U.esc(b.name)}</option>`).join('')}</select></div>
+      </div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Data</label><input type="date" class="input" name="date" id="am-date" value="${pref.date || U.today()}" min="${U.today()}"></div>
+        <div class="field"><label class="label">Horário</label><select class="select" name="time" id="am-time"></select></div>
+      </div>
+      <div class="hint" id="am-hint"></div>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">${ic('check',15)} Agendar</button>`,
+    after(root){
+      const upd = () => updateApptTimeSlots(pref.time);
+      ['am-svc','am-barber','am-date'].forEach(id => root.querySelector('#'+id)?.addEventListener('change', upd));
+      root.querySelector('#am-client')?.addEventListener('change', e => {
+        const nw = root.querySelector('#am-new');
+        if (nw) nw.style.display = e.target.value === '__new' ? 'block' : 'none';
+      });
+      upd();
+    },
+  });
+}
+function updateApptTimeSlots(prefTime){
+  const svcEl = document.getElementById('am-svc');
+  const barbEl = document.getElementById('am-barber');
+  const dateEl = document.getElementById('am-date');
+  const timeEl = document.getElementById('am-time');
+  const hint = document.getElementById('am-hint');
+  if (!svcEl || !barbEl || !dateEl || !timeEl) return;
+  const svc = svcById(svcEl.value), barber = barberById(barbEl.value);
+  if (!svc || !barber || !dateEl.value) return;
+  const slots = Sched.slotsFor(barber.id, dateEl.value, svc.duration);
+  timeEl.innerHTML = slots.length
+    ? slots.map(t => `<option value="${t}" ${t===prefTime ? 'selected' : ''}>${t}</option>`).join('')
+    : `<option value="">—</option>`;
+  hint.textContent = slots.length
+    ? `${slots.length} horário(s) livre(s) para ${svc.duration} min em ${U.fmtDateLong(dateEl.value)}.`
+    : 'Nenhum horário livre neste dia para este serviço — escolha outra data ou profissional.';
+}
+
+/* ---------- modal: bloqueio de horário ---------- */
+function openBlockModal(pref = {}){
+  UI.modal({
+    title:'Bloquear horário na agenda',
+    body:`<form data-form="create-block">
+      <div class="field"><label class="label">Profissional</label>
+        <select class="select" name="barberId" id="bm-barber">${activeBarbers().map(b => `<option value="${b.id}" ${pref.barberId===b.id?'selected':''}>${U.esc(b.name)}</option>`).join('')}</select></div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Data</label><input type="date" class="input" name="date" id="bm-date" value="${pref.date || U.today()}" min="${U.today()}"></div>
+        <div class="field"><label class="label">Início</label><select class="select" name="start" id="bm-start"></select></div>
+      </div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Duração</label>
+          <select class="select" name="minutes">${[30,60,90,120].map(v => `<option value="${v}">${v} minutos</option>`).join('')}</select></div>
+        <div class="field"><label class="label">Motivo</label><input class="input" name="reason" placeholder="Almoço, folga, manutenção…"></div>
+      </div>
+      <div class="hint" id="bm-hint"></div>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">${ic('lock',15)} Bloquear</button>`,
+    after(){
+      const upd = () => {
+        const b = barberById(document.getElementById('bm-barber').value);
+        const d = document.getElementById('bm-date').value;
+        if (!b || !d) return;
+        const slots = Sched.slotsFor(b.id, d, 30);
+        const sel = document.getElementById('bm-start');
+        sel.innerHTML = slots.length ? slots.map(t => `<option value="${t}">${t}</option>`).join('') : '<option value="">—</option>';
+        document.getElementById('bm-hint').textContent = slots.length ? '' : 'Barbeiro sem expediente neste dia.';
+      };
+      document.getElementById('bm-barber').addEventListener('change', upd);
+      document.getElementById('bm-date').addEventListener('change', upd);
+      upd();
+    },
+  });
+}
+
+/* ---------- modal: detalhes do agendamento ---------- */
+function openApptDetail(id){
+  const a = byId(DB.data.appointments, id);
+  if (!a) return;
+  const c = userById(a.clientId), b = barberById(a.barberId);
+  const future = isFutureAppt(a);
+  const canAct = a.status === 'agendado';
+  UI.modal({
+    title:'Detalhes do agendamento',
+    body:`
+      <div class="summary">
+        <div class="sum-row"><span class="k">Cliente</span><span class="v">${U.esc(c?.name || '—')}<br><span class="tiny">${U.esc(c?.phone || '')}</span></span></div>
+        <div class="sum-row"><span class="k">Serviço</span><span class="v">${U.esc(a.serviceName)} · ${a.duration} min</span></div>
+        <div class="sum-row"><span class="k">Profissional</span><span class="v">${U.esc(b?.name || '—')}</span></div>
+        <div class="sum-row"><span class="k">Data e hora</span><span class="v">${U.relDay(a.date) ? U.relDay(a.date) + ' · ' : ''}${U.fmtDateLong(a.date)} às ${a.time}</span></div>
+        <div class="sum-total"><span>Valor</span><span class="u-c-red">${U.money(a.price)}</span></div>
+        <div class="row-between"><span class="k">Status</span>${UI.pill(a.status)}<span class="tiny">criado ${U.timeAgo(a.createdAt)}</span></div>
+        ${a.status === 'cancelado' ? `<div class="tiny">Cancelado ${a.cancelledBy === 'admin' ? 'pela barbearia' : 'pelo cliente'}.</div>` : ''}
+      </div>
+      ${canAct && !future && a.date === U.today() ? `<div class="hint u-mt-10px">Horário de hoje já passou — você pode marcá-lo como concluído ou cancelar.</div>` : ''}`,
+    foot: canAct ? `
+      <button class="btn btn-danger" data-action="appt-admin-cancel" data-id="${a.id}">Cancelar</button>
+      <button class="btn btn-ghost" data-action="appt-admin-reschedule" data-id="${a.id}">${ic('refresh',14)} Remarcar</button>
+      <button class="btn btn-blue" data-action="appt-complete" data-id="${a.id}">${ic('check',15)} Concluir</button>`
+      : `<button class="btn btn-ghost" data-action="modal-close">Fechar</button>`,
+  });
+}
+
+/* ---------- modal: remarcação (admin) ---------- */
+function openRescheduleModal(id){
+  const a = byId(DB.data.appointments, id);
+  if (!a) return;
+  UI.modal({
+    title:'Remarcar agendamento',
+    body:`<form data-form="admin-reschedule">
+      <input type="hidden" name="id" value="${a.id}">
+      <div class="card card-pad u-bg-cream u-mb-14px u-fs-13_5px">
+        <span class="strong">${U.esc(a.serviceName)}</span> · ${U.esc(userById(a.clientId)?.name || '')} · atualmente ${U.relDay(a.date) || U.fmtDate(a.date)} às ${a.time}
+      </div>
+      <div class="field"><label class="label">Nova data</label><input type="date" class="input" name="date" id="rs-date" value="${a.date}" min="${U.today()}"></div>
+      <div class="field"><label class="label">Novo horário</label><select class="select" name="time" id="rs-time"></select></div>
+      <div class="hint" id="rs-hint"></div>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Voltar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">Remarcar</button>`,
+    after(){
+      const upd = () => {
+        const d = document.getElementById('rs-date').value;
+        const slots = Sched.slotsFor(a.barberId, d, a.duration, a.id);
+        document.getElementById('rs-time').innerHTML = slots.length
+          ? slots.map(t => `<option value="${t}" ${t===a.time?'selected':''}>${t}</option>`).join('') : '<option value="">—</option>';
+        document.getElementById('rs-hint').textContent = slots.length ? `${slots.length} horário(s) livre(s).` : 'Sem horários livres nesta data.';
+      };
+      document.getElementById('rs-date').addEventListener('change', upd);
+      upd();
+    },
+  });
+}
+
+/* ---------- modal: barbeiro (criar/editar) ---------- */
+function openBarberModal(id){
+  const b = id ? barberById(id) : { name:'', specialty:'', start:'09:00', end:'18:00', workDays:[1,2,3,4,5], active:true };
+  const pills = [0,1,2,3,4,5,6].map(d => `
+    <label class="check-pill ${b.workDays.includes(d) ? 'checked' : ''}">
+      <input type="checkbox" name="wd" value="${d}" ${b.workDays.includes(d) ? 'checked' : ''}> ${U.wdShort[d]}
+    </label>`).join('');
+  UI.modal({
+    title: id ? 'Editar barbeiro' : 'Novo barbeiro',
+    body:`<form data-form="save-barber">
+      ${id ? `<input type="hidden" name="id" value="${id}">` : ''}
+      <div class="field"><label class="label">Nome *</label><input class="input" name="name" value="${U.esc(b.name)}" placeholder="Ex.: Ricardo Navaja"></div>
+      <div class="field"><label class="label">Especialidade</label><input class="input" name="specialty" value="${U.esc(b.specialty)}" placeholder="Ex.: Degradê & navalhado"></div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Entrada</label><input type="time" class="input" name="start" value="${b.start}"></div>
+        <div class="field"><label class="label">Saída</label><input type="time" class="input" name="end" value="${b.end}"></div>
+      </div>
+      <div class="field"><label class="label">Dias de trabalho</label><div class="check-row">${pills}</div></div>
+      <label class="check-pill u-mt-2px"><input type="checkbox" name="active" ${b.active ? 'checked' : ''}> Barbeiro ativo (aparece para os clientes)</label>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">${ic('check',15)} Salvar</button>`,
+    after(root){ bindCheckPills(root); },
+  });
+}
+
+/* ---------- modal: serviço (criar/editar) ---------- */
+function openServiceModal(id){
+  const s = id ? svcById(id) : { name:'', desc:'', price:35, duration:30, icon:'scissors', active:true };
+  UI.modal({
+    title: id ? 'Editar serviço' : 'Novo serviço',
+    body:`<form data-form="save-service">
+      ${id ? `<input type="hidden" name="id" value="${id}">` : ''}
+      <div class="field"><label class="label">Nome *</label><input class="input" name="name" value="${U.esc(s.name)}" placeholder="Ex.: Corte Máquina"></div>
+      <div class="field"><label class="label">Descrição</label><textarea class="input" name="desc" placeholder="O que está incluído no serviço…">${U.esc(s.desc)}</textarea></div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Preço (R$)</label><input type="number" class="input" name="price" min="0" step="1" value="${s.price}"></div>
+        <div class="field"><label class="label">Duração</label>
+          <select class="select" name="duration">${[15,20,30,45,60,70,90].map(v => `<option value="${v}" ${s.duration===v?'selected':''}>${v} min</option>`).join('')}</select></div>
+      </div>
+      <div class="field"><label class="label">Ícone</label>
+        <select class="select" name="icon">${['scissors','zap','droplet','sparkles','star','list'].map(i => `<option value="${i}" ${s.icon===i?'selected':''}>${i}</option>`).join('')}</select></div>
+      <label class="check-pill"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Serviço ativo (aparece no catálogo)</label>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">${ic('check',15)} Salvar</button>`,
+    after(root){ bindCheckPills(root); },
+  });
+}
+
+/* ---------- modal: cliente (criar / detalhes) ---------- */
+function openClientModal(){
+  UI.modal({
+    title:'Novo cliente',
+    body:`<form data-form="save-client">
+      <div class="field"><label class="label">Nome *</label><input class="input" name="name" placeholder="Nome completo"></div>
+      <div class="grid u-cols-1fr-1fr u-gap-12px">
+        <div class="field"><label class="label">Telefone</label><input class="input" name="phone" placeholder="(11) 9…"></div>
+        <div class="field"><label class="label">E-mail</label><input class="input" name="email" placeholder="cliente@email.com"></div>
+      </div>
+      <div class="field"><label class="label">Observações internas</label><textarea class="input" name="notes" placeholder="Preferências, alergias, histórico…"></textarea></div>
+      <div class="hint">O cliente será criado com senha inicial <b>cliente123</b> e poderá agendar pelo próprio login.</div>
+    </form>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+          <button class="btn btn-primary" data-action="submit-modal-form">${ic('plus',15)} Cadastrar</button>`,
+  });
+}
+function openClientDetail(id){
+  const u = userById(id);
+  if (!u) return;
+  const appts = DB.data.appointments.filter(a => a.clientId === id)
+    .sort((x,y) => (y.date+y.time).localeCompare(x.date+x.time)).slice(0, 8);
+  UI.modal({
+    title:`Cliente · ${U.esc(u.name)}`, wide:true,
+    body:`
+      <div class="row u-gap-12px u-mb-12px">
+        <div class="avatar avatar-lg" style="background:${avatarColor(u.name)}">${U.initials(u.name)}</div>
+        <div class="flex1">
+          <div class="strong">${U.esc(u.name)}</div>
+          <div class="muted u-fs-13px">${ic('phone',11)} ${U.esc(u.phone || '—')} · ${ic('mail',11)} ${U.esc(u.email)}</div>
+        </div>
+      </div>
+      <form data-form="save-client-notes">
+        <input type="hidden" name="id" value="${id}">
+        <div class="field"><label class="label">Observações internas (não visíveis ao cliente)</label>
+          <textarea class="input" name="notes" placeholder="Preferências, alergias…">${U.esc(u.notes || '')}</textarea></div>
+        <button class="btn btn-ghost btn-sm">${ic('check',14)} Salvar observações</button>
+      </form>
+      <h2 class="section-title u-mt-18px">Histórico recente</h2>
+      <div class="card u-ov-hidden">
+        ${appts.length ? appts.map(a => `
+          <div class="notif-item u-cur-default">
+            <div class="notif-ic ${a.status==='concluido'?'ok':a.status==='cancelado'?'red':''}">${ic(a.status==='cancelado'?'x':'scissors',14)}</div>
+            <div class="flex1">
+              <div class="row-between"><span class="strong u-fs-13_5px">${U.esc(a.serviceName)}</span>
+                <span class="tiny">${U.fmtDate(a.date)} · ${a.time}</span></div>
+              <div class="u-mt-3px">${UI.pill(a.status)}</div>
+            </div>
+          </div>`).join('') : UI.empty('list','Sem agendamentos','Este cliente ainda não realizou cortes.')}
+      </div>`,
+    foot:`<button class="btn btn-ghost" data-action="modal-close">Fechar</button>`,
+  });
+}
+</script>
+<script>
+/* =========================================================
+   LOGIN / REGISTRO · ROUTER · AÇÕES · BOOTSTRAP
+   ========================================================= */
+const LoginView = {
+  html(){
+    const tab = App.authTab || 'in';
+    const loginForm = `
+      <form data-form="login" id="login-form">
+        <div class="field"><label class="label">E-mail</label><input class="input" name="email" type="email" placeholder="voce@email.com" autocomplete="email"></div>
+        <div class="field"><label class="label">Senha</label><input class="input" name="pass" type="password" placeholder="••••••••" autocomplete="current-password"></div>
+        <button class="btn btn-primary btn-block u-mt-4px">${ic('logout',16)} Entrar</button>
+      </form>
+      <div class="demo-creds">
+        <div class="t">Contas de demonstração — toque para preencher</div>
+        <div class="cred-chip" data-action="demo-fill" data-email="admin@retro80.com" data-pass="admin123" role="button" tabindex="0">
+          <span><b>Administrador</b> — painel completo</span><code>admin@retro80.com / admin123</code>
+        </div>
+        <div class="cred-chip" data-action="demo-fill" data-email="joao@email.com" data-pass="cliente123" role="button" tabindex="0">
+          <span><b>Cliente</b> — agendamento online</span><code>joao@email.com / cliente123</code>
+        </div>
+      </div>`;
+    const registerForm = `
+      <form data-form="register" id="register-form">
+        <div class="field"><label class="label">Nome completo *</label><input class="input" name="name" placeholder="Como você quer ser chamado"></div>
+        <div class="field"><label class="label">E-mail *</label><input class="input" name="email" type="email" placeholder="voce@email.com" autocomplete="email"></div>
+        <div class="field"><label class="label">Telefone / WhatsApp</label><input class="input" name="phone" placeholder="(11) 9…"></div>
+        <div class="grid u-cols-1fr-1fr u-gap-12px">
+          <div class="field"><label class="label">Senha *</label><input class="input" name="pass" type="password" placeholder="mín. 6 caracteres" autocomplete="new-password"></div>
+          <div class="field"><label class="label">Confirmar *</label><input class="input" name="pass2" type="password" placeholder="repita a senha" autocomplete="new-password"></div>
+        </div>
+        <button class="btn btn-primary btn-block u-mt-4px">${ic('user',16)} Criar minha conta</button>
+        <p class="hint u-ta-center u-mt-10px">Contas de clientes agendam online; o painel administrativo é separado.</p>
+      </form>`;
+    return `
+    <div class="auth-wrap">
+      <div class="auth-hero"></div>
+      <div class="auth-center">
+        <div class="auth-card">
+          <div class="auth-logo">
+            <span class="brand-mark"></span>
+            <h1>Retrô<em>’80</em></h1>
+            <p>Barbearia · Agenda sem fila</p>
+          </div>
+          <div class="auth-body">
+            <div class="auth-tabs">
+              <button class="tab ${tab==='in'?'active':''}" data-action="auth-tab" data-tab="in">Entrar</button>
+              <button class="tab ${tab==='up'?'active':''}" data-action="auth-tab" data-tab="up">Criar conta</button>
+            </div>
+            ${tab==='in' ? loginForm : registerForm}
+          </div>
+        </div>
+      </div>
+      <p class="foot-demo">Demonstração estática · SPA em um único arquivo · dados salvos no seu navegador</p>
+    </div>`;
+  },
+};
+
+/* ======================= ROUTER ======================= */
+const Router = {
+  routes:{}, lastRoute:null,
+  current(){ return (location.hash || '#/login').replace(/^#\/?/, '') || 'login'; },
+  render(){
+    let target = this.current();
+    const user = Auth.user();
+    if (!user) target = 'login';
+    else if (user.role === 'client' && !target.startsWith('app/')) target = 'app/home';
+    else if (user.role === 'admin' && !target.startsWith('admin/')) target = 'admin/dash';
+    const view = this.routes[target];
+    if (!view) return;
+    const prev = this.lastRoute;
+    this.lastRoute = target;
+    document.getElementById('app').innerHTML = view.html(prev);
+    window.scrollTo(0, 0);
+    UI.closeModal();
+    if (view.after) view.after();
+  },
+  go(h){ if (location.hash === h) this.render(); else location.hash = h; },
+};
+
+/* ======================= AÇÕES (delegação global) ======================= */
+const Actions = {
+  /* ---- compartilhadas ---- */
+  'modal-close'(){ UI.closeModal(); },
+  'confirm-ok'(){
+    const fn = window.__onConfirm;
+    UI.closeModal();
+    window.__onConfirm = null;
+    if (fn) fn();
+  },
+  'logout'(){ Auth.logout(); },
+  'submit-modal-form'(el){
+    const f = document.querySelector('#modal-root form[data-form]');
+    if (!f) return;
+    const fn = Forms[f.dataset.form];
+    if (fn) fn(f, el);
+  },
+  'auth-tab'(el){ App.authTab = el.dataset.tab; Router.render(); },
+  'demo-fill'(el){
+    const f = document.getElementById('login-form');
+    if (!f) return;
+    f.email.value = el.dataset.email;
+    f.pass.value = el.dataset.pass;
+    UI.toast('Credenciais preenchidas — clique em Entrar.', 'info');
+  },
+
+  /* ---- cliente ---- */
+  'start-booking'(el){
+    startWizard(el.dataset.id ? { serviceId: el.dataset.id, step:2, keepOnce:true } : { keepOnce:true });
+    Router.go('#/app/book');
+  },
+  'pick-service'(el){
+    const w = App.wizard; if (!w) return;
+    w.serviceId = el.dataset.id; w.time = null; w.date = null; w.step = 2;
+    Router.render();
+  },
+  'pick-barber'(el){
+    const w = App.wizard; if (!w) return;
+    w.barberId = el.dataset.id; w.time = null; w.date = null; w.step = 3;
+    Router.render();
+  },
+  'pick-date'(el){ const w = App.wizard; if (!w) return; w.date = el.dataset.date; w.time = null; Router.render(); },
+  'pick-slot'(el){ const w = App.wizard; if (!w) return; w.time = el.dataset.time; w.step = 4; Router.render(); },
+  'wz-next'(){ const w = App.wizard; if (!w || w.step >= 4) return; w.step++; Router.render(); },
+  'wz-back'(el){
+    const w = App.wizard; if (!w) return;
+    if (w.step === 1){ App.wizard = null; Router.go(w.mode === 'reschedule' ? '#/app/appts' : '#/app/home'); }
+    else { w.step--; Router.render(); }
+  },
+  'confirm-booking'(){ confirmBooking(); },
+  'appt-reschedule'(el){
+    const a = byId(DB.data.appointments, el.dataset.id);
+    if (!a) return;
+    App.wizard = { mode:'reschedule', apptId:a.id, step:3, serviceId:a.serviceId, barberId:a.barberId, date:null, time:null };
+    Router.go('#/app/book');
+  },
+  'appt-cancel'(el){
+    const a = byId(DB.data.appointments, el.dataset.id);
+    if (!a) return;
+    const limit = DB.data.settings.cancelDeadlineHours;
+    UI.confirm({
+      title:'Cancelar este horário?',
+      msg:`${U.esc(a.serviceName)} em ${U.relDay(a.date) || U.fmtDateLong(a.date)} às ${a.time}. Cancelamentos são gratuitos até ${limit}h antes.`,
+      okLabel:'Cancelar horário', okClass:'btn-danger-solid',
+      onOk(){
+        a.status = 'cancelado'; a.cancelledBy = 'client'; DB.save();
+        Notify.push(a.clientId, 'Agendamento cancelado', `${a.serviceName} de ${U.fmtDate(a.date)} às ${a.time} foi cancelado.`, 'x');
+        UI.toast('Horário cancelado.');
+        Router.render();
+      },
+    });
+  },
+  'appts-tab'(el){ App.apptsTab = el.dataset.tab; Router.render(); },
+  'profile-edit'(){
+    const u = Auth.user();
+    UI.modal({
+      title:'Editar perfil',
+      body:`<form data-form="save-profile">
+        <div class="field"><label class="label">Nome</label><input class="input" name="name" value="${U.esc(u.name)}"></div>
+        <div class="field"><label class="label">Telefone / WhatsApp</label><input class="input" name="phone" value="${U.esc(u.phone || '')}"></div>
+      </form>`,
+      foot:`<button class="btn btn-ghost" data-action="modal-close">Cancelar</button>
+            <button class="btn btn-primary" data-action="submit-modal-form">Salvar</button>`,
+    });
+  },
+
+  /* ---- admin: navegação / agenda ---- */
+  'sidebar-toggle'(){
+    document.getElementById('sidebar')?.classList.add('open');
+    document.querySelector('.side-backdrop')?.classList.add('show');
+  },
+  'sidebar-close'(){
+    document.getElementById('sidebar')?.classList.remove('open');
+    document.querySelector('.side-backdrop')?.classList.remove('show');
+  },
+  'agenda-date'(el){ App.agendaDate = el.dataset.date; Router.render(); },
+  'agenda-shift'(el){ App.agendaDate = U.addDays(App.agendaDate || U.today(), Number(el.dataset.n)); Router.render(); },
+  'agenda-barber'(el){ App.agendaBarber = el.dataset.id; Router.render(); },
+  'agenda-cell'(el){ openApptModal({ barberId: el.dataset.barber, date: App.agendaDate, time: el.dataset.time }); },
+  'new-appt'(){ openApptModal({ date: App.agendaDate }); },
+  'block-modal'(){ openBlockModal({ date: App.agendaDate }); },
+
+  /* ---- admin: agendamentos ---- */
+  'appt-detail'(el){ openApptDetail(el.dataset.id); },
+  'appt-complete'(el){
+    const a = byId(DB.data.appointments, el.dataset.id);
+    if (!a) return;
+    a.status = 'concluido'; DB.save();
+    Notify.push(a.clientId, 'Obrigado pela visita! 🎉', `${a.serviceName} concluído. Esperamos você na próxima!`, 'check');
+    UI.closeModal(); UI.toast('Atendimento concluído.'); Router.render();
+  },
+  'appt-admin-cancel'(el){
+    const a = byId(DB.data.appointments, el.dataset.id);
+    if (!a) return;
+    UI.confirm({
+      title:'Cancelar agendamento?',
+      msg:'O cliente será notificado sobre o cancelamento pela barbearia.',
+      okLabel:'Cancelar', okClass:'btn-danger-solid',
+      onOk(){
+        a.status = 'cancelado'; a.cancelledBy = 'admin'; DB.save();
+        Notify.push(a.clientId, 'Horário cancelado pela barbearia', `${a.serviceName} de ${U.fmtDate(a.date)} às ${a.time} foi cancelado. Entre em contato para remarcar.`, 'alert');
+        UI.closeModal(); UI.toast('Agendamento cancelado.'); Router.render();
+      },
+    });
+  },
+  'appt-admin-reschedule'(el){ UI.closeModal(); openRescheduleModal(el.dataset.id); },
+  'unblock'(el){
+    const bl = byId(DB.data.blocks, el.dataset.id);
+    if (!bl) return;
+    UI.confirm({
+      title:'Liberar este horário?',
+      msg:`Bloqueio de ${bl.start} (${bl.minutes} min)${bl.reason ? ' — ' + U.esc(bl.reason) : ''} será removido e o horário volta a ficar disponível.`,
+      okLabel:'Liberar',
+      onOk(){
+        DB.data.blocks = DB.data.blocks.filter(x => x.id !== bl.id); DB.save();
+        UI.closeModal(); UI.toast('Horário liberado.'); Router.render();
+      },
+    });
+  },
+
+  /* ---- admin: cadastros ---- */
+  'barber-new'(){ openBarberModal(null); },
+  'barber-edit'(el){ openBarberModal(el.dataset.id); },
+  'barber-toggle'(el){
+    const b = barberById(el.dataset.id); if (!b) return;
+    b.active = !b.active; DB.save();
+    UI.toast(b.active ? 'Barbeiro ativado.' : 'Barbeiro desativado — ele deixa de aparecer para os clientes.', b.active ? 'ok' : 'info');
+    Router.render();
+  },
+  'barber-delete'(el){
+    const b = barberById(el.dataset.id); if (!b) return;
+    if (DB.data.appointments.some(a => a.barberId === b.id)){
+      UI.toast('Este barbeiro possui agendamentos no histórico. Prefira desativá-lo.', 'err'); return;
+    }
+    UI.confirm({
+      title:'Excluir barbeiro?', msg:`${U.esc(b.name)} será removido permanentemente.`, okLabel:'Excluir', okClass:'btn-danger-solid',
+      onOk(){
+        DB.data.barbers = DB.data.barbers.filter(x => x.id !== b.id); DB.save();
+        UI.closeModal(); UI.toast('Barbeiro excluído.'); Router.render();
+      },
+    });
+  },
+  'service-new'(){ openServiceModal(null); },
+  'service-edit'(el){ openServiceModal(el.dataset.id); },
+  'service-toggle'(el){
+    const s = svcById(el.dataset.id); if (!s) return;
+    s.active = !s.active; DB.save();
+    UI.toast(s.active ? 'Serviço ativo no catálogo.' : 'Serviço inativado — some do catálogo dos clientes.', s.active ? 'ok' : 'info');
+    Router.render();
+  },
+  'client-new'(){ openClientModal(); },
+  'client-detail'(el){ openClientDetail(el.dataset.id); },
+  'reset-demo'(){
+    UI.confirm({
+      title:'Restaurar demonstração?',
+      msg:'Todos os dados deste navegador serão substituídos pelos dados de exemplo originais. Você precisará entrar novamente.',
+      okLabel:'Restaurar', okClass:'btn-danger-solid',
+      onOk(){
+        DB.reset(); UI.closeModal();
+        UI.toast('Dados de demonstração restaurados.');
+        Router.render();
+      },
+    });
+  },
+};
+
+/* ======================= FORMS (submit) ======================= */
+const Forms = {
+  login(form){
+    const v = formValues(form);
+    const res = Auth.login(v.email || '', v.pass || '');
+    if (!res.ok){ UI.toast(res.msg, 'err'); return; }
+    location.hash = Auth.homeRoute(res.user);
+    UI.toast(`Bem-vindo de volta, ${U.esc(res.user.name.split(' ')[0])}!`);
+  },
+  register(form){
+    const v = formValues(form);
+    if ((v.pass || '') !== (v.pass2 || '')){ UI.toast('As senhas não conferem.', 'err'); return; }
+    const res = Auth.register({ name:v.name || '', email:v.email || '', phone:v.phone || '', pass:v.pass || '' });
+    if (!res.ok){ UI.toast(res.msg, 'err'); return; }
+    location.hash = '#/app/home';
+    UI.toast('Conta criada! Já pode agendar seu primeiro corte. 🎉');
+  },
+  'save-profile'(form){
+    const u = Auth.user(); if (!u) return;
+    const v = formValues(form);
+    if (!(v.name || '').trim()){ UI.toast('Informe seu nome.', 'err'); return; }
+    u.name = v.name.trim(); u.phone = (v.phone || '').trim();
+    DB.save(); UI.closeModal(); UI.toast('Perfil atualizado.'); Router.render();
+  },
+  'create-appt'(form){
+    const v = formValues(form);
+    let clientId = v.clientId;
+    if (clientId === '__new'){
+      const name = (v.newName || '').trim();
+      if (!name){ UI.toast('Informe o nome do novo cliente.', 'err'); return; }
+      const u = { id:U.uid('u'), role:'client', name, email:`walkin+${Date.now()}@retro80.local`, phone:(v.newPhone || '').trim(), pass:'cliente123', notes:'' };
+      DB.data.users.push(u); clientId = u.id;
+    } else if (!clientId){ UI.toast('Selecione um cliente.', 'err'); return; }
+    const svc = svcById(v.serviceId), b = barberById(v.barberId);
+    if (!svc || !b || !v.date || !v.time){ UI.toast('Escolha serviço, profissional, data e horário.', 'err'); return; }
+    if (!Sched.isFree(b.id, v.date, v.time, svc.duration)){
+      UI.toast('Este horário não está mais livre — escolha outro.', 'err');
+      updateApptTimeSlots(v.time); return;
+    }
+    DB.data.appointments.push({ id:U.uid('a'), clientId, barberId:b.id, serviceId:svc.id, serviceName:svc.name, price:svc.price, duration:svc.duration, date:v.date, time:v.time, status:'agendado', createdAt:Date.now() });
+    DB.save();
+    Notify.push(clientId, 'Agendamento confirmado', `${svc.name} com ${b.name} — ${U.fmtDateLong(v.date)} às ${v.time}.`, 'check');
+    UI.closeModal(); UI.toast('Agendamento criado com sucesso.'); Router.render();
+  },
+  'create-block'(form){
+    const v = formValues(form);
+    if (!v.barberId || !v.date || !v.start){ UI.toast('Escolha profissional, data e horário.', 'err'); return; }
+    const s = U.toMin(v.start), e = s + Number(v.minutes);
+    const conflict = Sched.busy(v.barberId, v.date).some(iv => s < iv.e && iv.s < e);
+    if (conflict){ UI.toast('Este intervalo conflita com agendamentos ou bloqueios existentes.', 'err'); return; }
+    DB.data.blocks.push({ id:U.uid('bl'), barberId:v.barberId, date:v.date, start:v.start, minutes:Number(v.minutes), reason:(v.reason || '').trim() });
+    DB.save(); UI.closeModal(); UI.toast('Horário bloqueado na agenda.'); Router.render();
+  },
+  'admin-reschedule'(form){
+    const v = formValues(form);
+    const a = byId(DB.data.appointments, v.id); if (!a) return;
+    if (!v.date || !v.time){ UI.toast('Escolha data e horário.', 'err'); return; }
+    if (!Sched.isFree(a.barberId, v.date, v.time, a.duration, a.id)){
+      UI.toast('Horário indisponível — escolha outro.', 'err'); return;
+    }
+    a.date = v.date; a.time = v.time; DB.save();
+    Notify.push(a.clientId, 'Horário remarcado', `${a.serviceName} agora será em ${U.fmtDateLong(v.date)} às ${v.time}.`, 'refresh');
+    UI.closeModal(); UI.toast('Agendamento remarcado.'); Router.render();
+  },
+  'save-barber'(form){
+    const v = formValues(form);
+    const wd = checkVals(form, 'wd');
+    if (!(v.name || '').trim()){ UI.toast('Informe o nome.', 'err'); return; }
+    if (!wd.length){ UI.toast('Marque ao menos um dia de trabalho.', 'err'); return; }
+    if (U.toMin(v.start) >= U.toMin(v.end)){ UI.toast('A entrada deve ser antes da saída.', 'err'); return; }
+    const active = form.querySelector('[name="active"]').checked;
+    if (v.id){
+      const b = barberById(v.id);
+      Object.assign(b, { name:v.name.trim(), specialty:(v.specialty || '').trim(), start:v.start, end:v.end, workDays:wd, active });
+    } else {
+      DB.data.barbers.push({ id:U.uid('b'), name:v.name.trim(), specialty:(v.specialty || '').trim(), start:v.start, end:v.end, workDays:wd, active, color:AVATAR_COLORS[DB.data.barbers.length % AVATAR_COLORS.length] });
+    }
+    DB.save(); UI.closeModal(); UI.toast('Barbeiro salvo.'); Router.render();
+  },
+  'save-service'(form){
+    const v = formValues(form);
+    if (!(v.name || '').trim()){ UI.toast('Informe o nome do serviço.', 'err'); return; }
+    const active = form.querySelector('[name="active"]').checked;
+    const fields = { name:v.name.trim(), desc:(v.desc || '').trim(), price:Number(v.price) || 0, duration:Number(v.duration) || 30, icon:v.icon || 'scissors', active };
+    if (v.id) Object.assign(svcById(v.id) || {}, fields);
+    else DB.data.services.push({ id:U.uid('s'), ...fields });
+    DB.save(); UI.closeModal(); UI.toast('Serviço salvo.'); Router.render();
+  },
+  'save-client'(form){
+    const v = formValues(form);
+    if (!(v.name || '').trim()){ UI.toast('Informe o nome.', 'err'); return; }
+    const email = (v.email || '').trim().toLowerCase();
+    if (email && DB.data.users.some(u => u.email.toLowerCase() === email)){ UI.toast('E-mail já cadastrado.', 'err'); return; }
+    DB.data.users.push({ id:U.uid('u'), role:'client', name:v.name.trim(), email:email || `walkin+${Date.now()}@retro80.local`, phone:(v.phone || '').trim(), pass:'cliente123', notes:(v.notes || '').trim() });
+    DB.save(); UI.closeModal();
+    UI.toast('Cliente cadastrado — senha inicial: cliente123');
+    Router.render();
+  },
+  'save-client-notes'(form){
+    const v = formValues(form);
+    const u = userById(v.id); if (!u) return;
+    u.notes = (v.notes || '').trim();
+    DB.save(); UI.closeModal(); UI.toast('Observações salvas.'); Router.render();
+  },
+  'save-settings'(form){
+    const v = formValues(form);
+    const st = DB.data.settings;
+    if (U.toMin(v.openTime) >= U.toMin(v.closeTime)){ UI.toast('A abertura deve ser antes do fechamento.', 'err'); return; }
+    st.shopName = (v.shopName || '').trim() || 'Barbearia Retrô 80';
+    st.openTime = v.openTime; st.closeTime = v.closeTime;
+    st.slotInterval = Number(v.slotInterval) || 30;
+    st.cancelDeadlineHours = Number(v.cancelDeadlineHours) || 4;
+    st.closedDays = checkVals(form, 'closed');
+    DB.save(); UI.toast('Configurações salvas.'); Router.render();
+  },
+};
+
+/* ======================= WIZARD / AGENDAMENTO ======================= */
+function startWizard(preset = {}){
+  App.wizard = { mode:'new', step:1, serviceId:null, barberId:null, date:null, time:null, ...preset };
+}
+function confirmBooking(){
+  const w = App.wizard;
+  if (!w || !w.serviceId || !w.date || !w.time){ UI.toast('Complete os passos do agendamento.', 'err'); return; }
+  const svc = svcById(w.serviceId);
+  const exclude = w.mode === 'reschedule' ? w.apptId : undefined;
+  let barberId = w.barberId;
+  if (barberId === 'any'){
+    const cands = Sched.freeBarbersAt(w.date, w.time, svc.duration, exclude);
+    if (!cands.length){ UI.toast('Este horário acabou de ficar ocupado — escolha outro.', 'err'); return; }
+    const load = (id) => DB.data.appointments.filter(a => a.barberId === id && a.date === w.date && a.status !== 'cancelado').length;
+    cands.sort((x,y) => load(x.id) - load(y.id));
+    barberId = cands[0].id;
+  } else if (!Sched.isFree(barberId, w.date, w.time, svc.duration, exclude)){
+    UI.toast('Este horário acabou de ficar ocupado — escolha outro.', 'err'); return;
+  }
+  const b = barberById(barberId);
+  const quando = `${U.relDay(w.date) || U.fmtDateLong(w.date)} às ${w.time}`;
+  if (w.mode === 'reschedule'){
+    const a = byId(DB.data.appointments, w.apptId);
+    if (!a) return;
+    a.date = w.date; a.time = w.time; a.barberId = barberId; DB.save();
+    Notify.push(a.clientId, 'Horário remarcado', `${a.serviceName} com ${b?.name || 'nosso time'} agora será ${quando}.`, 'refresh');
+    UI.toast('Horário remarcado com sucesso.');
+    App.wizard = null;
+    Router.go('#/app/appts');
+  } else {
+    const u = Auth.user();
+    DB.data.appointments.push({ id:U.uid('a'), clientId:u.id, barberId, serviceId:svc.id, serviceName:svc.name, price:svc.price, duration:svc.duration, date:w.date, time:w.time, status:'agendado', createdAt:Date.now() });
+    DB.save();
+    Notify.push(u.id, 'Agendamento confirmado', `${svc.name} com ${b?.name || 'nosso time'} — ${quando}. Até lá!`, 'check');
+    UI.toast('Agendamento confirmado! 🎉');
+    App.wizard = null;
+    Router.go('#/app/appts');
+  }
+}
+
+/* ======================= LISTENERS GLOBAIS & BOOT ======================= */
+document.addEventListener('click', (e) => {
+  const bd = e.target.closest('[data-close-backdrop]');
+  if (bd && e.target === bd){ UI.closeModal(); return; }
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const fn = Actions[el.dataset.action];
+  if (fn){ e.preventDefault(); fn(el, e); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') UI.closeModal(); });
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('[data-form]');
+  if (!f) return;
+  e.preventDefault();
+  const fn = Forms[f.dataset.form];
+  if (fn) fn(f, e);
+});
+window.addEventListener('hashchange', () => Router.render());
+
+DB.load();
+Router.routes = {
+  'login': LoginView,
+  'app/home': ClientViews.home, 'app/book': ClientViews.book, 'app/appts': ClientViews.appts,
+  'app/profile': ClientViews.profile, 'app/notifs': ClientViews.notifs,
+  'admin/dash': AdminViews.dash, 'admin/agenda': AdminViews.agenda, 'admin/barbers': AdminViews.barbers,
+  'admin/services': AdminViews.services, 'admin/clients': AdminViews.clients, 'admin/settings': AdminViews.settings,
+};
+Router.render();
+</script>
+</body>
+</html>
